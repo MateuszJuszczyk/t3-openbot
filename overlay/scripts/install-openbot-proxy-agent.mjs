@@ -42,10 +42,16 @@ if (process.platform === "linux") {
   const miseDataDir = process.env.MISE_DATA_DIR || NodePath.join(dataHome, "mise");
   const miseNodeInstalls = NodePath.resolve(miseDataDir, "installs/node") + NodePath.sep;
   const miseShim = NodePath.join(miseDataDir, "shims/node");
+  // The shim fails when mise sets node only for a project, so try it the way systemd runs it:
+  // from the home folder, without the shell's PATH.
+  const shimWorks = () =>
+    NodeChildProcess.spawnSync(miseShim, ["--version"], {
+      cwd: NodeOS.homedir(),
+      env: { HOME: NodeOS.homedir(), PATH: "/usr/local/bin:/usr/bin:/bin" },
+      stdio: "ignore",
+    }).status === 0;
   const nodePath =
-    process.execPath.startsWith(miseNodeInstalls) && NodeFS.existsSync(miseShim)
-      ? miseShim
-      : process.execPath;
+    process.execPath.startsWith(miseNodeInstalls) && shimWorks() ? miseShim : process.execPath;
 
   if (uninstall) {
     runSystemctl(["disable", "--now", unitName], { stdio: "ignore" });
