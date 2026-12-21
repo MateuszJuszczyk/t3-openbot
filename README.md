@@ -8,7 +8,7 @@ This repo holds only the custom code. `setup.mjs` downloads [T3 Code](https://gi
 
 ## Set up
 
-Needs macOS, git, Node, pnpm and bun.
+Needs macOS or Linux (systemd), git, Node, pnpm and bun.
 
 ```sh
 node setup.mjs
