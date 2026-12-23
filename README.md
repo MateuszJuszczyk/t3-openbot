@@ -13,6 +13,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#with-refurnish">With refurnish</a> ·
   <a href="#what-you-get">What you get</a> ·
   <a href="#update-or-go-back">Update or go back</a> ·
   <a href="#how-it-works">How it works</a>
@@ -50,8 +51,9 @@ And across all of them:
 - **Up next.** Upcoming routines and running workflows in one place. You can approve, pause or stop a workflow there.
 - **Dashboards.** The pages and cards your bots build, with live charts.
 - **Email.** Read the server's mail, and reply, sort and send.
-- **Marketplace.** Add ready-made agents and skills.
+- **Marketplace.** Connect apps like GitHub or Slack, and add ready-made agents and skills.
 - **Server settings.** OpenBot's own pages for providers, personality, members and permissions.
+- **Voice.** Talk to a bot out loud and hear it answer. Pick the voice in Settings.
 - **Threads and channels.** Branch, rename or close a thread, attach any file, or dictate a message.
 
 ![One search across all bots (sample data)](docs/search.png)
@@ -86,6 +88,25 @@ That's it. Your bots are in the sidebar.
 > [!NOTE]
 > A custom frontend can reach your connected machines and run commands with your permissions. Everything this one adds is in [`overlay/`](overlay) and [`t3code.patch`](t3code.patch), so you can read it first.
 
+## With refurnish
+
+[**refurnish**](https://github.com/maria-rcks/refurnish) by [maria-rcks](https://github.com/maria-rcks) is a different interface for T3 Code. T3 Code loads one custom frontend at a time, so this repo has a script that puts the bots into your copy of refurnish.
+
+1. Do steps 1 and 2 above.
+2. [Install refurnish](https://github.com/maria-rcks/refurnish#install). You can skip switching it on.
+3. Put them together:
+
+   ```sh
+   node refurnish/build.mjs
+   ```
+
+4. In T3 Code Desktop, choose **View → Use Custom Frontend…** and pick `~/.local/share/refurnish-openbot`.
+
+Your refurnish folder stays as it was. After you update refurnish or this repo, run step 3 again and choose **View → Reload**.
+
+> [!NOTE]
+> refurnish publishes only its finished build, so the script finds the right places in that code by itself. If a new version changed too much, it stops and changes nothing. Tested with refurnish `20261223-e80da03fdf`. Report problems with the bots here, not to refurnish.
+
 ## Update or go back
 
 **Update:** pull this repo, delete the old `t3code` folder and run `node setup.mjs` again. Then run `node t3code/scripts/install-openbot-proxy-agent.mjs` to restart the connector, and choose **View → Reload** in T3 Code.
@@ -114,6 +135,7 @@ This repo holds only the custom code. `setup.mjs` downloads T3 Code and OpenBot 
 | `overlay/openbot-embed/` | the connection to OpenBot, built against its source |
 | `overlay/scripts/` | connector and build scripts |
 | `overlay/docs/t3-openbot/` | [architecture](overlay/docs/t3-openbot/ARCHITECTURE.md) and plan |
+| `refurnish/` | puts the same bots into refurnish |
 | `t3code.patch` | small edits to T3 Code's own files |
 | `versions.json` | the T3 Code commit it is built on |
 
@@ -121,7 +143,7 @@ This repo holds only the custom code. `setup.mjs` downloads T3 Code and OpenBot 
 
 ## Credits
 
-Built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT) and [OpenBot](https://github.com/openbot-hub/openbot) (PolyForm Noncommercial). This is a community project, not an official part of either.
+Built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT) and [OpenBot](https://github.com/openbot-hub/openbot) (PolyForm Noncommercial). Works with [refurnish](https://github.com/maria-rcks/refurnish) (MIT). This is a community project, not an official part of either.
 
 <p align="center">
   Made by <a href="https://x.com/jooszczyk">@jooszczyk</a>. I post every step of the build on X.
