@@ -33,6 +33,76 @@ function patchAccountApiUrl() {
   };
 }
 
+function shadowDomModelPicker() {
+  return {
+    name: "openbot-shadow-dom-model-picker",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.endsWith("/packages/ui/src/components/ProviderModelPicker.tsx")) return null;
+
+      // An OpenBot update that changes this text must not bring the bug back unnoticed.
+      const patch = (source, search, replacement) => {
+        if (!source.includes(search)) {
+          throw new Error(`ProviderModelPicker no longer contains: ${search}`);
+        }
+        return source.replaceAll(search, () => replacement);
+      };
+
+      // At window/document, event.target is the shadow host. Both the picker's
+      // pointer listener and Kobalte's dismissable layer need the original path.
+      let next = patch(
+        code,
+        "const target = event.target;",
+        "const target = event.composedPath()[0] ?? event.target;",
+      );
+      // The picker's own listener closes it on outside presses. Kobalte handles
+      // touch after the event ended, when its path is empty, so it must not decide.
+      next = patch(
+        next,
+        "<Popover.Content",
+        `<Popover.Content
+            onInteractOutside={(event) => {
+              const original = event.detail.originalEvent;
+              if (original.type === "pointerdown" || (root && original.composedPath().includes(root))) {
+                event.preventDefault();
+              }
+            }}`,
+      );
+      // The trigger prevents pointer focus. Focus the panel so its Escape
+      // handler runs before the new-agent form's document-level handler.
+      next = patch(
+        next,
+        "ref={(element) => (popover = element)}",
+        `ref={(element) => {
+            popover = element;
+            queueMicrotask(() => element.focus({ preventScroll: true }));
+          }}`,
+      );
+      // Escape hands focus back, or keyboard users lose their place in the form.
+      const escape = /if \(event\.key !== "Escape"\) return;\s*event\.preventDefault\(\);\s*setOpen\(false\);/;
+      const [close] = escape.exec(next) ?? [];
+      next = patch(
+        next,
+        close ?? "the Escape handler",
+        `${close} trigger?.focus({ preventScroll: true });`,
+      );
+      // The nested select has its own dismissable layer. Keep it mounted
+      // through pointerup, when the listbox commits the selected option.
+      return patch(
+        next,
+        "<SelectContent",
+        `<SelectContent mount={root}
+            onPointerDownOutside={(event) => {
+              const path = event.detail.originalEvent.composedPath();
+              if (path.some((node) => node instanceof Element && node.matches(".provider-model-effort-content"))) {
+                event.preventDefault();
+              }
+            }}`,
+      );
+    },
+  };
+}
+
 function shadowDomCssAssets() {
   let emittedCss = "";
   return {
@@ -115,6 +185,7 @@ export default defineConfig({
   plugins: [
     lazyLanguageCatalogs(),
     tailwindcss(),
+    shadowDomModelPicker(),
     solidPlugin(),
     patchAccountApiUrl(),
     shadowDomCssAssets(),
