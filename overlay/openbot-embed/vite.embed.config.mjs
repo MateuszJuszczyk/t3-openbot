@@ -33,6 +33,20 @@ function patchAccountApiUrl() {
   };
 }
 
+/** Lets OpenBot's desktop modules run in this window. */
+function desktopBridge() {
+  const analytics = NodePath.join(openbotRoot, "src/renderer/src/analytics.ts");
+  return {
+    name: "openbot-desktop-bridge",
+    enforce: "pre",
+    load(id) {
+      // The desktop app's analytics are its own: nothing here reports on the user.
+      if (id.split("?")[0] !== analytics) return null;
+      return "const track = () => undefined; export const desktopAnalytics = { track, scope: () => ({ track }) };";
+    },
+  };
+}
+
 function shadowDomModelPicker() {
   return {
     name: "openbot-shadow-dom-model-picker",
@@ -79,7 +93,8 @@ function shadowDomModelPicker() {
           }}`,
       );
       // Escape hands focus back, or keyboard users lose their place in the form.
-      const escape = /if \(event\.key !== "Escape"\) return;\s*event\.preventDefault\(\);\s*setOpen\(false\);/;
+      const escape =
+        /if \(event\.key !== "Escape"\) return;\s*event\.preventDefault\(\);\s*setOpen\(false\);/;
       const [close] = escape.exec(next) ?? [];
       next = patch(
         next,
@@ -147,12 +162,16 @@ function shadowDomCssAssets() {
   };
 }
 
+// The settings pages are a bundle of their own, which only their frame loads.
+const settings = process.env.OPENBOT_EMBED_PART === "settings";
+
 export default defineConfig({
   root: extRoot,
   cacheDir: NodePath.join(openbotRoot, "node_modules/.vite-t3-openbot-embed"),
   resolve: {
     alias: {
       "@openbot-ext": extSrc,
+      "@openbot-renderer": NodePath.join(openbotRoot, "src/renderer/src"),
     },
     dedupe: ["solid-js", "@solidjs/web", "@solidjs/signals"],
   },
@@ -171,23 +190,24 @@ export default defineConfig({
     minify: true,
     cssCodeSplit: false,
     lib: {
-      entry: NodePath.join(extSrc, "t3-openbot-embed/entry.tsx"),
+      entry: NodePath.join(extSrc, `t3-openbot-embed/${settings ? "settings-entry" : "entry"}.tsx`),
       formats: ["es"],
-      fileName: () => "openbot-embed.mjs",
+      fileName: () => (settings ? "openbot-settings.mjs" : "openbot-embed.mjs"),
     },
     rollupOptions: {
       output: {
-        assetFileNames: "openbot-embed[extname]",
+        assetFileNames: settings ? "openbot-settings[extname]" : "openbot-embed[extname]",
         inlineDynamicImports: true,
       },
     },
   },
   plugins: [
+    desktopBridge(),
     lazyLanguageCatalogs(),
     tailwindcss(),
     shadowDomModelPicker(),
     solidPlugin(),
     patchAccountApiUrl(),
-    shadowDomCssAssets(),
+    ...(settings ? [] : [shadowDomCssAssets()]),
   ],
 });

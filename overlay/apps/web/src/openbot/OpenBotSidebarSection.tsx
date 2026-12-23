@@ -3,6 +3,10 @@ import * as Schema from "effect/Schema";
 import {
   BotIcon,
   CalendarClockIcon,
+  LayoutDashboardIcon,
+  MailIcon,
+  SettingsIcon,
+  StoreIcon,
   ChevronDownIcon,
   Hash,
   Plus,
@@ -40,6 +44,7 @@ import type {
 } from "./openbot-api.types";
 import { observeResize } from "~/lib/observeResize";
 import { TILE_GAP, tileRowSizes } from "./tileRows";
+import { useBotsInThreads } from "./useBotsInThreads";
 
 const COLLAPSED_KEY = "t3-openbot:sidebar-collapsed";
 const COLLAPSED_FOLDERS_KEY = "t3-openbot:collapsed-folders";
@@ -326,6 +331,7 @@ interface OpenBotSidebarSectionProps {
 }
 
 export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
+  const botsInThreads = useBotsInThreads();
   const gt = useGT();
   const snapshot = useOpenBotSnapshot();
   const bridge = useOpenBotBridge();
@@ -523,15 +529,35 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
               <SlidersHorizontal className="size-3.5" />
             </MenuTrigger>
             <MenuPopup align="end" className="w-56">
-              {snapshot.capabilities?.calendar || snapshot.capabilities?.workflows ? (
-                <>
-                  <MenuItem onClick={() => goOpenBot({})}>
-                    <CalendarClockIcon />
-                    <T>Up next and workflows</T>
-                  </MenuItem>
-                  <MenuSeparator />
-                </>
+              {snapshot.capabilities?.dashboard ? (
+                <MenuItem onClick={() => goOpenBot({ view: "dashboard" })}>
+                  <LayoutDashboardIcon />
+                  <T>Dashboard</T>
+                </MenuItem>
               ) : null}
+              {snapshot.capabilities?.email ? (
+                <MenuItem onClick={() => goOpenBot({ view: "email" })}>
+                  <MailIcon />
+                  <T>Email</T>
+                </MenuItem>
+              ) : null}
+              {snapshot.capabilities?.calendar || snapshot.capabilities?.workflows ? (
+                <MenuItem onClick={() => goOpenBot({})}>
+                  <CalendarClockIcon />
+                  <T>Up next and workflows</T>
+                </MenuItem>
+              ) : null}
+              {snapshot.capabilities?.installAgents || snapshot.capabilities?.installSkills ? (
+                <MenuItem onClick={() => goOpenBot({ view: "marketplace" })}>
+                  <StoreIcon />
+                  <T>Marketplace</T>
+                </MenuItem>
+              ) : null}
+              <MenuItem onClick={() => goOpenBot({ view: "settings" })}>
+                <SettingsIcon />
+                <T>OpenBot settings</T>
+              </MenuItem>
+              <MenuSeparator />
               <MenuRadioGroup
                 value={layout}
                 onValueChange={(value) => setLayout(value === "tiles" ? "tiles" : "list")}
@@ -550,6 +576,17 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
                 >
                   <T>Names under tiles</T>
                 </MenuCheckboxItem>
+              ) : null}
+              {botsInThreads.available ? (
+                <>
+                  <MenuSeparator />
+                  <MenuCheckboxItem
+                    checked={botsInThreads.enabled}
+                    onCheckedChange={botsInThreads.setEnabled}
+                  >
+                    <T>@ bots in threads</T>
+                  </MenuCheckboxItem>
+                </>
               ) : null}
               <MenuSeparator />
               <MenuGroup>

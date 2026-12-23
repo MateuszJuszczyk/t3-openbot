@@ -1,12 +1,16 @@
 // After building the frontend, run node apps/web/scripts/verify-openbot-model-picker.mjs
 // from t3code/ with Playwright Chromium installed (or set PLAYWRIGHT_CHANNEL=chrome).
-import assert from "node:assert/strict";
-import { join } from "node:path";
+import * as NodeAssert from "node:assert/strict";
+import * as NodePath from "node:path";
 import { chromium } from "playwright";
 
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
 try {
-  const page = await browser.newPage({ viewport: { width: 1000, height: 900 }, locale: "en-US", hasTouch: true });
+  const page = await browser.newPage({
+    viewport: { width: 1000, height: 900 },
+    locale: "en-US",
+    hasTouch: true,
+  });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -21,7 +25,9 @@ try {
       });
     }
     if (pathname === "/openbot-embed.mjs" || pathname === "/openbot-embed.css") {
-      return route.fulfill({ path: join(import.meta.dirname, "../dist/assets/vendor", pathname) });
+      return route.fulfill({
+        path: NodePath.join(import.meta.dirname, "../dist/assets/vendor", pathname),
+      });
     }
     return route.abort();
   });
@@ -77,7 +83,7 @@ try {
   await options.getByText("High", { exact: true }).click({ delay: 150 });
   await options.waitFor({ state: "hidden" });
   await effort.getByText("High", { exact: true }).waitFor();
-  assert.match(await trigger.getAttribute("aria-label"), /Beta · High/);
+  NodeAssert.match(await trigger.getAttribute("aria-label"), /Beta · High/);
   await page.locator(".first-agent-fields textarea").click();
   await menu.waitFor({ state: "hidden" });
   await trigger.click();
@@ -88,7 +94,10 @@ try {
   await menu.waitFor();
   await page.keyboard.press("Escape");
   await menu.waitFor({ state: "hidden" });
-  assert.equal(await trigger.evaluate((element) => element.getRootNode().activeElement === element), true);
+  NodeAssert.equal(
+    await trigger.evaluate((element) => element.getRootNode().activeElement === element),
+    true,
+  );
   // Kobalte handles a touch only after its event ended.
   await trigger.click();
   await menu.getByRole("tab", { name: /Claude/ }).tap();
@@ -99,12 +108,12 @@ try {
   await page.locator(".first-agent-fields input").first().fill("Test agent");
   await page.getByText("Create agent", { exact: true }).click();
   await page.waitForFunction(() => window.submitted);
-  assert.deepEqual(await page.evaluate(() => window.submitted), {
+  NodeAssert.deepEqual(await page.evaluate(() => window.submitted), {
     provider: "codex",
     model: "beta",
     reasoningEffort: "high",
   });
-  assert.deepEqual(errors, []);
+  NodeAssert.deepEqual(errors, []);
 } finally {
   await browser.close();
 }

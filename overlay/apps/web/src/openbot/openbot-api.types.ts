@@ -196,6 +196,16 @@ export interface OpenBotCapabilities {
   readonly threads: boolean;
   readonly threadBranches: boolean;
   readonly channels: boolean;
+  readonly dashboard: boolean;
+  readonly dashboardPages: boolean;
+  readonly email: boolean;
+  readonly emailDrafts: boolean;
+  readonly emailFiles: boolean;
+  readonly emailSuggest: boolean;
+  readonly emailBcc: boolean;
+  /** Adding from the marketplace is for people who manage the server. */
+  readonly installAgents: boolean;
+  readonly installSkills: boolean;
 }
 
 /** Counts up whenever the server reports a change, so an open screen knows to read again. */
@@ -207,7 +217,9 @@ export type OpenBotChangeTopic =
   | "browser"
   | "queue"
   | "pins"
-  | "workflows";
+  | "workflows"
+  | "dashboard"
+  | "email";
 
 export interface OpenBotOwner {
   readonly kind: "agent" | "channel";
@@ -327,8 +339,273 @@ export interface OpenBotUpcomingRun {
   readonly at: string;
 }
 
+export type OpenBotDashboardCardBody =
+  /** Drawn by the embed; see `mountOpenBotChart`. */
+  | { readonly kind: "chart"; readonly source: string }
+  | {
+      readonly kind: "stat";
+      readonly value: string;
+      readonly caption?: string;
+      readonly change?: {
+        readonly text: string;
+        readonly direction: "up" | "down" | "flat";
+        readonly tone: "good" | "bad" | "neutral";
+      };
+      readonly trend?: readonly number[];
+      readonly progress?: { readonly value: number; readonly max: number };
+    }
+  | {
+      readonly kind: "numbers";
+      readonly items: readonly { readonly value: string; readonly label: string }[];
+    }
+  | { readonly kind: "text"; readonly text: string };
+
+export interface OpenBotDashboardSize {
+  readonly cols: number;
+  readonly rows: number;
+}
+
+export interface OpenBotDashboardCard extends OpenBotDashboardSize {
+  readonly id: string;
+  readonly agentId: string;
+  readonly title: string;
+  readonly body: OpenBotDashboardCardBody;
+  readonly updatedAt: string;
+  /** The last automatic refresh did not work. */
+  readonly stale: boolean;
+  /** The sizes this content fits in, smallest first. */
+  readonly sizes: readonly OpenBotDashboardSize[];
+}
+
+export type OpenBotDashboardChange =
+  | { readonly type: "move"; readonly cardId: string; readonly beforeCardId: string | null }
+  | {
+      readonly type: "resize";
+      readonly cardId: string;
+      readonly cols: number;
+      readonly rows: number;
+    }
+  | { readonly type: "remove"; readonly cardId: string };
+
+export interface OpenBotDashboardPage {
+  readonly id: string;
+  readonly agentId: string;
+  readonly title: string;
+  /** The page OpenBot opens first. */
+  readonly main: boolean;
+  readonly sources: readonly string[];
+  readonly nextRefreshAt: string | null;
+  readonly publicUrl: string | null;
+  readonly updatedAt: string;
+}
+
+export interface OpenBotPageAction {
+  readonly id: string;
+  readonly label: string;
+  readonly primary: boolean;
+}
+
+export type OpenBotPagePart =
+  | { readonly kind: "markdown"; readonly id: string; readonly text: string }
+  | {
+      readonly kind: "stats";
+      readonly id: string;
+      readonly tiles: readonly {
+        readonly value: string;
+        readonly label: string;
+        readonly note: string;
+        readonly tone: "good" | "bad" | null;
+      }[];
+    }
+  | {
+      readonly kind: "chart";
+      readonly id: string;
+      readonly title: string;
+      readonly source: string;
+    }
+  | {
+      /** Something the bot asks about, with a button for each answer. */
+      readonly kind: "item";
+      readonly id: string;
+      readonly text: string;
+      readonly actions: readonly OpenBotPageAction[];
+      readonly context: string;
+    };
+
+export interface OpenBotDashboardPageContent {
+  readonly page: OpenBotDashboardPage;
+  /** Set when the bot wrote a web page instead of text. */
+  readonly html: string | null;
+  readonly parts: readonly OpenBotPagePart[];
+}
+
+export interface OpenBotMailAccount {
+  readonly id: string;
+  readonly address: string;
+  readonly name: string;
+  readonly addresses: readonly string[];
+  /** Why the mail server could not be read. */
+  readonly problem: string | null;
+}
+
+export interface OpenBotMailFolder {
+  readonly accountId: string;
+  readonly path: string;
+  readonly name: string;
+  readonly depth: number;
+  readonly unread: number;
+}
+
+export interface OpenBotMailTag {
+  readonly id: string;
+  readonly name: string;
+  readonly hue: number;
+}
+
+export interface OpenBotMailbox {
+  /** Off until someone turns Email on in OpenBot. */
+  readonly enabled: boolean;
+  readonly accounts: readonly OpenBotMailAccount[];
+  readonly defaultAccountId: string | null;
+  /** The folders a person made. */
+  readonly folders: readonly OpenBotMailFolder[];
+  readonly tags: readonly OpenBotMailTag[];
+  readonly unread: Readonly<Record<string, number>>;
+}
+
+export type OpenBotMailPlace =
+  | {
+      readonly kind: "inbox" | "unread" | "starred" | "drafts" | "sent" | "archive";
+    }
+  | { readonly kind: "folder"; readonly path: string }
+  | { readonly kind: "tag"; readonly tagId: string };
+
+export interface OpenBotMailRef {
+  readonly folderPath: string;
+  readonly uid: number;
+}
+
+export interface OpenBotMailPerson {
+  readonly name: string;
+  readonly address: string;
+}
+
+export interface OpenBotMailThread {
+  readonly id: string;
+  readonly accountId: string;
+  readonly subject: string;
+  readonly from: OpenBotMailPerson;
+  readonly preview: string;
+  readonly at: string;
+  readonly unread: boolean;
+  readonly starred: boolean;
+  readonly attachments: boolean;
+  readonly tagIds: readonly string[];
+  readonly count: number;
+  readonly refs: readonly OpenBotMailRef[];
+}
+
+export interface OpenBotMailPage {
+  readonly threads: readonly OpenBotMailThread[];
+  /** Hand back to read older mail; null at the end. */
+  readonly next: Readonly<Record<string, number>> | null;
+}
+
+export interface OpenBotMailMessage {
+  readonly ref: OpenBotMailRef;
+  readonly from: OpenBotMailPerson;
+  readonly to: readonly OpenBotMailPerson[];
+  readonly cc: readonly OpenBotMailPerson[];
+  readonly bcc: readonly OpenBotMailPerson[];
+  readonly subject: string;
+  readonly at: string;
+  readonly text: string;
+  readonly html: string | null;
+  readonly truncated: boolean;
+  readonly outgoing: boolean;
+  readonly draft: boolean;
+  readonly attachments: readonly {
+    readonly name: string;
+    readonly size: number;
+    /** Null when the file cannot be downloaded. */
+    readonly part: string | null;
+  }[];
+  readonly pictures: readonly { readonly contentId: string; readonly part: string }[];
+}
+
+export type OpenBotMailChange =
+  | { readonly kind: "flags"; readonly seen?: boolean; readonly flagged?: boolean }
+  | { readonly kind: "archive" }
+  | { readonly kind: "trash" }
+  | { readonly kind: "move"; readonly to: string }
+  | { readonly kind: "tags"; readonly add: readonly string[]; readonly remove: readonly string[] };
+
+export interface OpenBotMailDraft {
+  readonly accountId: string;
+  readonly from: string;
+  readonly to: readonly string[];
+  readonly cc: readonly string[];
+  readonly bcc: readonly string[];
+  readonly subject: string;
+  readonly text: string;
+  readonly replyTo: OpenBotMailRef | null;
+}
+
+export interface OpenBotMailReply {
+  readonly label: string;
+  readonly text: string;
+}
+
+export type OpenBotMarketKind = "agent" | "skill";
+
+export interface OpenBotMarketItem {
+  readonly kind: OpenBotMarketKind;
+  readonly id: string;
+  readonly name: string;
+  readonly summary: string;
+  readonly creator: string;
+  readonly installs: number;
+  readonly verified: boolean;
+  readonly pictureUrl: string | null;
+  /** Draws the plush of an agent without a picture. */
+  readonly avatar: { readonly seed: string; readonly hue: number | null } | null;
+}
+
+export interface OpenBotMarketPage {
+  readonly items: readonly OpenBotMarketItem[];
+  readonly next: string | null;
+}
+
+export interface OpenBotMarketDetail {
+  readonly item: OpenBotMarketItem;
+  readonly versionId: string;
+  /** What the agent or skill is told to do. */
+  readonly instructions: string;
+  readonly examplePrompt: string | null;
+  readonly skills: readonly string[];
+  readonly routines: readonly { readonly name: string; readonly active: boolean }[];
+}
+
+/** A bot's own thread, as another agent waiting for its answer sees it. */
+export interface OpenBotTaskState {
+  readonly threadId: string | null;
+  readonly busy: boolean;
+  /** Why a queued task has not started, for example "usage-limit". */
+  readonly hold: string | null;
+  readonly failed: boolean;
+  readonly error: string | null;
+  readonly progress: string | null;
+  /** What the bot said since it was last asked something. */
+  readonly answer: string;
+  readonly files: readonly string[];
+}
+
 /** Everything beyond chatting. Each call rejects with a readable error. */
 export interface OpenBotFeatures {
+  /** Asks in a new thread, or in the one with `taskId`, without opening it. Returns its id. */
+  sendBotTask(agentId: string, text: string, taskId: string | null): Promise<string>;
+  readBotTask(agentId: string, taskId: string): Promise<OpenBotTaskState>;
+
   listRoutines(owner: OpenBotOwner): Promise<OpenBotRoutine[]>;
   /** Creates a routine, or changes the one with `routineId`. */
   saveRoutine(
@@ -384,6 +661,65 @@ export interface OpenBotFeatures {
   setWorkflowPaused(workflowId: string, paused: boolean): Promise<void>;
   /** Routine runs planned for the next days, soonest first. */
   listUpcoming(): Promise<OpenBotUpcomingRun[]>;
+
+  listDashboardCards(): Promise<OpenBotDashboardCard[]>;
+  changeDashboard(change: OpenBotDashboardChange): Promise<void>;
+  /** Asks the card's bot for current data. */
+  refreshDashboardCard(card: OpenBotDashboardCard): Promise<void>;
+  listDashboardPages(): Promise<OpenBotDashboardPage[]>;
+  /** Null when the page is gone. */
+  readDashboardPage(pageId: string): Promise<OpenBotDashboardPageContent | null>;
+  removeDashboardPage(pageId: string): Promise<void>;
+  setMainDashboardPage(pageId: string): Promise<void>;
+  /** Tells the page's bot what to do with it; `choice` is a pressed button. */
+  askAboutDashboardPage(
+    page: OpenBotDashboardPage,
+    ask:
+      | { readonly request: string }
+      | { readonly choice: OpenBotPageAction; readonly context: string },
+  ): Promise<void>;
+
+  readMailbox(): Promise<OpenBotMailbox>;
+  listMail(
+    accountId: string,
+    place: OpenBotMailPlace,
+    query: string,
+    next: OpenBotMailPage["next"],
+  ): Promise<OpenBotMailPage>;
+  readMail(thread: OpenBotMailThread): Promise<OpenBotMailMessage[]>;
+  changeMail(thread: OpenBotMailThread, change: OpenBotMailChange): Promise<void>;
+  /** `replaces` is the saved draft this message came from. */
+  sendMail(
+    draft: OpenBotMailDraft,
+    attachmentIds: readonly string[],
+    replaces: OpenBotMailRef | null,
+  ): Promise<void>;
+  saveMailDraft(draft: OpenBotMailDraft, replaces: OpenBotMailRef | null): Promise<void>;
+  deleteMailDraft(accountId: string, ref: OpenBotMailRef): Promise<void>;
+  mailSignature(accountId: string): Promise<string>;
+  suggestMailReplies(
+    thread: OpenBotMailThread,
+    from: string,
+    instruction: string,
+    draft: string,
+  ): Promise<OpenBotMailReply[]>;
+  saveMailFile(accountId: string, ref: OpenBotMailRef, part: string): Promise<void>;
+  /** A picture inside a message, as a data URL. */
+  mailPicture(accountId: string, ref: OpenBotMailRef, part: string): Promise<string>;
+
+  listMarket(
+    kind: OpenBotMarketKind,
+    query: string,
+    category: string | null,
+    next: string | null,
+  ): Promise<OpenBotMarketPage>;
+  readMarket(kind: OpenBotMarketKind, id: string): Promise<OpenBotMarketDetail>;
+  /** Bots already added from the marketplace, by listing. */
+  marketAgents(): Readonly<Record<string, string>>;
+  /** Resolves to the new bot. The same `receiptId` never adds it twice. */
+  installMarketAgent(listingId: string, receiptId: string): Promise<string>;
+  agentsWithSkill(skillId: string): Promise<string[]>;
+  installMarketSkill(skillId: string, versionId: string, agentId: string): Promise<void>;
 
   /** Turns a microphone recording into text. */
   transcribe(recording: Blob): Promise<string>;
@@ -493,11 +829,34 @@ export interface OpenBotAvatarMountOptions {
   readonly size?: number;
 }
 
+export interface OpenBotPlushMountOptions {
+  readonly seed: string;
+  readonly hue: number | null;
+  readonly size: number;
+}
+
+export interface OpenBotChartMountOptions {
+  readonly source: string;
+  readonly title: string;
+  readonly height: number;
+  readonly legend: boolean;
+  readonly narrow: boolean;
+  readonly colorScheme: "light" | "dark";
+}
+
 export interface OpenBotMountOptions {
   readonly bridge: OpenBotBridge;
   readonly colorScheme: "light" | "dark";
   readonly onOpenExternal?: (url: string) => void;
   readonly onClose?: () => void;
+}
+
+export interface OpenBotSettingsMountOptions {
+  readonly bridge: OpenBotBridge;
+  readonly colorScheme: "light" | "dark";
+  readonly onOpenAgent: (agentId: string) => void;
+  readonly onOpenLink: (url: string) => void;
+  readonly onFailed: (message: string) => void;
 }
 
 export interface OpenBotMountedView {

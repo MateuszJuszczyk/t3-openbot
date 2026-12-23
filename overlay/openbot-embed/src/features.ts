@@ -2,10 +2,20 @@ import type { ConversationSearchPage, StoredFileRow } from "@openbot/contracts/i
 import { isQueueSnapshot, STORAGE_CAPABILITY } from "@openbot/contracts/ipc";
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
+import { AGENT_INSTALL_CAPABILITY } from "@openbot/contracts/team-protocol/agent-install-v1";
 import { AGENT_MEMORIES_CAPABILITY } from "@openbot/contracts/team-protocol/agent-memories-v1";
 import { AGENT_THREAD_BRANCHES_CAPABILITY } from "@openbot/contracts/team-protocol/agent-thread-branches-v1";
 import { AGENT_THREADS_CAPABILITY } from "@openbot/contracts/team-protocol/agent-threads-v1";
 import { AGENT_TURN_RETRY_CAPABILITY } from "@openbot/contracts/team-protocol/agent-turn-retry-v1";
+import { DASHBOARD_PAGES_CAPABILITY } from "@openbot/contracts/team-protocol/dashboard-pages-v1";
+import { DASHBOARD_CAPABILITY } from "@openbot/contracts/team-protocol/dashboard-v1";
+import { EMAIL_DRAFTS_CAPABILITY } from "@openbot/contracts/team-protocol/email-drafts-v1";
+import {
+  EMAIL_BCC_CAPABILITY,
+  EMAIL_CAPABILITY,
+  EMAIL_FILES_CAPABILITY,
+  EMAIL_SUGGEST_CAPABILITY,
+} from "@openbot/contracts/team-protocol/email-v1";
 import { MESSAGE_PINS_CAPABILITY } from "@openbot/contracts/team-protocol/message-pins-v1";
 import {
   decodeRoutineCalendarResponse,
@@ -60,6 +70,10 @@ import { recordingToWav } from "@openbot/ui/voice-recording";
 import { Effect } from "effect";
 import type { Workspace } from "@openbot-ext/workspace";
 
+import { createDashboardFeatures } from "./dashboard-features";
+import { createEmailFeatures } from "./email-features";
+import { createMarketFeatures } from "./market-features";
+import { createTaskFeatures } from "./task-features";
 import type {
   OpenBotAttachment,
   OpenBotBrowserTab,
@@ -76,7 +90,10 @@ const RUN_LIMIT = 10;
 const SEARCH_LIMIT = 30;
 const ACTIVE_RUN = new Set(["running", "approval", "stopping"]);
 
-export function readCapabilities(granted: readonly string[]): OpenBotCapabilities {
+export function readCapabilities(
+  granted: readonly string[],
+  manages: boolean,
+): OpenBotCapabilities {
   const has = (capability: string) => granted.includes(capability);
   return {
     routinesOnce: has(ROUTINES_ONCE_CAPABILITY),
@@ -93,6 +110,15 @@ export function readCapabilities(granted: readonly string[]): OpenBotCapabilitie
     threads: has(AGENT_THREADS_CAPABILITY),
     threadBranches: has(AGENT_THREAD_BRANCHES_CAPABILITY),
     channels: true,
+    dashboard: has(DASHBOARD_CAPABILITY),
+    dashboardPages: has(DASHBOARD_PAGES_CAPABILITY),
+    email: has(EMAIL_CAPABILITY),
+    emailDrafts: has(EMAIL_DRAFTS_CAPABILITY),
+    emailFiles: has(EMAIL_FILES_CAPABILITY),
+    emailSuggest: has(EMAIL_SUGGEST_CAPABILITY),
+    emailBcc: has(EMAIL_BCC_CAPABILITY),
+    installAgents: manages && has(AGENT_INSTALL_CAPABILITY),
+    installSkills: manages && has(SKILLS_ADMIN_CAPABILITY),
   };
 }
 
@@ -128,6 +154,7 @@ function decodeBrowserTabs(value: unknown): AgentBrowserTab[] {
 
 export function createFeatures(options: {
   readonly connected: () => { readonly workspace: Workspace; readonly granted: readonly string[] };
+  readonly apiBaseUrl: () => string;
   readonly attachment: (file: StoredFileRow) => OpenBotAttachment;
 }): OpenBotFeatures {
   const request: TeamApiRequest = (...args) => options.connected().workspace.request(...args);
@@ -150,6 +177,16 @@ export function createFeatures(options: {
   };
 
   return {
+    ...createDashboardFeatures(request),
+    ...createEmailFeatures(request, has),
+    ...createTaskFeatures(request, has, run),
+    ...createMarketFeatures({
+      apiBaseUrl: options.apiBaseUrl,
+      request,
+      workspace: () => options.connected().workspace,
+      run,
+    }),
+
     async listRoutines(owner) {
       const routines =
         owner.kind === "agent"

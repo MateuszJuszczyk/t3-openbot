@@ -8,6 +8,7 @@ import type {
   ClientAgentSummary,
   ConversationMessage,
 } from "@openbot/contracts/ipc";
+import { canAdministerServer } from "@openbot/contracts/ipc";
 import { runTeamEffect } from "@openbot/team-client";
 import {
   agentTaskControl,
@@ -88,6 +89,8 @@ const NO_CHANGES: Readonly<Record<OpenBotChangeTopic, number>> = {
   queue: 0,
   pins: 0,
   workflows: 0,
+  dashboard: 0,
+  email: 0,
 };
 
 /** Which open screens an event makes out of date. */
@@ -102,6 +105,9 @@ const CHANGED_BY: Readonly<Record<string, readonly OpenBotChangeTopic[]>> = {
   "queue-invalidated": ["queue"],
   "message-pins-changed": ["pins"],
   "workflows-changed": ["workflows"],
+  "dashboard-changed": ["dashboard"],
+  "dashboard-pages-changed": ["dashboard"],
+  "email-changed": ["email"],
   "turn-started": ["queue"],
   "turn-completed": ["queue", "files"],
   "runtime-snapshot": ["queue"],
@@ -433,12 +439,57 @@ export class BridgeController implements OpenBotBridge {
       if (!this.workspace) throw new Error("OpenBot is not connected.");
       return { workspace: this.workspace, granted: this.granted };
     },
+    apiBaseUrl: () => this.apiBaseUrl,
     attachment: (file) => this.mapAttachment(file),
   });
+
+  private readonly eventListeners = new Set<(event: RemoteTeamEvent) => void>();
 
   constructor(apiBaseUrl?: string) {
     this.apiBaseUrl = apiBaseUrl ?? DEFAULT_API;
     this.snapshot = this.buildSnapshot();
+  }
+
+  /** The connected server as OpenBot's settings pages use it, until closed. */
+  settingsConnection() {
+    const { connection, workspace, session } = this;
+    const host = this.server.hosts.find((entry) => entry.hostId === this.server.hostId);
+    if (!connection || !workspace || !session || !host)
+      throw new Error("OpenBot is not connected.");
+    const stops = new Set<() => void>();
+    return {
+      host,
+      session,
+      granted: [...this.granted],
+      agents: () => workspace.state.agents.map((agent) => ({ ...agent })),
+      request: (method: string, path: string, body?: unknown, upload?: unknown) =>
+        // Data from the settings frame has that frame's types; this window's checks need its own.
+        workspace.request(
+          method,
+          path,
+          (value) => value,
+          structuredClone(body) as never,
+          structuredClone(upload) as never,
+        ),
+      download: (attachmentId: string) => connection.download(attachmentId),
+      onHostEvent: (listener: (event: RemoteTeamEvent) => void) => {
+        this.eventListeners.add(listener);
+        const stop = () => void this.eventListeners.delete(listener);
+        stops.add(stop);
+        return stop;
+      },
+      close: () => {
+        for (const stop of stops) stop();
+      },
+    };
+  }
+
+  /** Reads the server's name and picture again after they changed. */
+  async refreshHosts(): Promise<void> {
+    const hosts = await this.connection?.listHosts();
+    if (!hosts?.length) return;
+    this.server = { ...this.server, hosts };
+    this.publish();
   }
 
   getSnapshot(): OpenBotSnapshot {
@@ -999,6 +1050,12 @@ export class BridgeController implements OpenBotBridge {
       };
       this.activeView = { kind: "sign-in" };
       this.publish();
+      // The saved sign-in is still there: try it again unless the person starts a new one.
+      if (this.proxyTimer) clearTimeout(this.proxyTimer);
+      this.proxyTimer = setTimeout(() => {
+        if (!this.disposed && !this.session && this.login.status === "error")
+          void this.checkSession();
+      }, PROXY_RETRY_MS);
     }
   }
 
@@ -1042,6 +1099,7 @@ export class BridgeController implements OpenBotBridge {
           this.trackRequests(event);
           this.trackChanges(event);
           this.workspace?.handleEvent(event);
+          for (const listener of [...this.eventListeners]) listener(event);
           this.publish();
         },
         sync: (message) => this.workspace?.receiveSync(message),
@@ -1239,7 +1297,10 @@ export class BridgeController implements OpenBotBridge {
     });
     this.workspace = next;
     this.granted = granted;
-    this.capabilities = { ...readCapabilities(granted), channels: next.channelsAvailable() };
+    this.capabilities = {
+      ...readCapabilities(granted, canAdministerServer(target.role)),
+      channels: next.channelsAvailable(),
+    };
     this.models = [];
     this.routineRunErrors = {};
     this.lookedUpRoutineRuns.clear();

@@ -51,13 +51,17 @@ import { cn } from "../lib/utils";
 import { OpenBotAvatar } from "./OpenBotAvatar";
 import { OpenBotBrowserPanel } from "./OpenBotBrowserPanel";
 import { OpenBotChatView } from "./OpenBotChatView";
+import { OpenBotDashboard } from "./OpenBotDashboard";
 import { OpenBotFilesPanel } from "./OpenBotFilesPanel";
 import { OpenBotPins, OpenBotSearch } from "./OpenBotFind";
 import { OpenBotHome } from "./OpenBotHome";
+import { OpenBotMail } from "./OpenBotMail";
+import { OpenBotMarket } from "./OpenBotMarket";
 import { OpenBotMemoryPanel } from "./OpenBotMemoryPanel";
-import { showOpenBotError } from "./OpenBotPanel";
+import { OpenBotPills, showOpenBotError } from "./OpenBotPanel";
 import { useOpenBotBridge, useOpenBotSnapshot } from "./OpenBotProvider";
 import { OpenBotRoutinesPanel } from "./OpenBotRoutinesPanel";
+import { OpenBotSettings } from "./OpenBotSettings";
 import { OpenBotSignInCard } from "./OpenBotSignInCard";
 import { OpenBotSkillsPanel } from "./OpenBotSkillsPanel";
 import { loadOpenBotEmbed } from "./loadOpenBotEmbed";
@@ -79,7 +83,17 @@ export interface OpenBotWorkspaceSearch {
   tab?: OpenBotTab;
   /** The message to scroll to. */
   message?: string;
-  view?: "sign-in" | "settings" | "new-agent" | "new-channel" | "agent-settings";
+  view?:
+    | "sign-in"
+    | "settings"
+    | "new-agent"
+    | "new-channel"
+    | "agent-settings"
+    /** Its page is in `id`. */
+    | "dashboard"
+    | "email"
+    /** `id` says whether it lists agents or skills. In `settings` it names the page. */
+    | "marketplace";
 }
 
 interface OpenBotWorkspaceViewProps {
@@ -106,12 +120,24 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
 
   const { status } = snapshot;
   const showSignIn = status === "signed_out" || status === "proxy_offline";
+  const settingsPage =
+    search.view === "settings" && status === "ready"
+      ? search.id === "app"
+        ? "app"
+        : "server"
+      : null;
   const isUtilityView =
     search.view === "settings" ||
     search.view === "new-agent" ||
     search.view === "new-channel" ||
     search.view === "agent-settings";
-  const showShadowUtility = status === "empty" || (status === "ready" && isUtilityView);
+  const appView =
+    search.view === "dashboard" || search.view === "email" || search.view === "marketplace"
+      ? search.view
+      : null;
+  const showShadowUtility =
+    status === "empty" ||
+    (status === "ready" && isUtilityView && (settingsPage === null || settingsPage === "app"));
 
   const mode = search.kind === "channel" ? "channel" : "agent";
   const chat = mode === "agent" ? snapshot.activeChat : null;
@@ -119,7 +145,7 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
   const channel = snapshot.channels.find((entry) => entry.id === search.id) ?? null;
   const conversationOpen = mode === "agent" ? chat !== null : snapshot.activeChannel !== null;
   const owner: OpenBotOwner | null =
-    !isUtilityView && status === "ready" && (agent ?? channel) && search.id
+    !isUtilityView && !appView && status === "ready" && (agent ?? channel) && search.id
       ? { kind: mode, id: search.id }
       : null;
   const { capabilities } = snapshot;
@@ -137,7 +163,7 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     if (!bridge || lastSearchKey.current === searchKey) return;
     lastSearchKey.current = searchKey;
     if (search.view === "sign-in") bridge.openSignIn();
-    else if (search.view === "settings") bridge.openSettings();
+    else if (search.view === "settings" && search.id === "app") bridge.openSettings();
     else if (search.view === "new-agent") bridge.openNewAgent();
     else if (search.view === "new-channel") bridge.openNewChannel();
     else if (search.view === "agent-settings" && search.id) bridge.openAgentSettings(search.id);
@@ -157,7 +183,7 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
 
   // Closing one of OpenBot's own screens (settings, new agent) returns to T3 Code's chat view.
   useEffect(() => {
-    if (!bridge || !isUtilityView || status !== "ready") return;
+    if (!bridge || !showShadowUtility || status !== "ready") return;
     const view = bridge.getSnapshot().activeView;
     if (view.kind === "agent") {
       void navigate({
@@ -178,7 +204,7 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     } else if (view.kind === "home") {
       void navigate({ to: "/openbot", search: {}, replace: true });
     }
-  }, [bridge, isUtilityView, navigate, snapshot.activeView, status]);
+  }, [bridge, showShadowUtility, navigate, snapshot.activeView, status]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -217,7 +243,13 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
         ? gt`New agent`
         : search.view === "new-channel"
           ? gt`New channel`
-          : (agent?.name ?? channel?.name ?? null);
+          : appView === "dashboard"
+            ? gt`Dashboard`
+            : appView === "email"
+              ? gt`Email`
+              : appView === "marketplace"
+                ? gt`Marketplace`
+                : (agent?.name ?? channel?.name ?? null);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
@@ -268,6 +300,17 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
             </>
           ) : null}
         </WorkspaceBreadcrumb>
+        {settingsPage ? (
+          <OpenBotPills
+            label={gt`Settings`}
+            items={[
+              { id: "server", label: gt`Server` },
+              { id: "app", label: gt`App` },
+            ]}
+            current={settingsPage}
+            onSelect={(id) => void navigate({ to: "/openbot", search: { view: "settings", id } })}
+          />
+        ) : null}
         {owner ? (
           <TabStrip
             tabs={tabs}
@@ -305,6 +348,8 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
         <OpenBotSignInCard bridge={bridge} snapshot={snapshot} />
       ) : showShadowUtility ? (
         <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />
+      ) : bridge && settingsPage === "server" ? (
+        <OpenBotSettings key={snapshot.activeHostId} bridge={bridge} />
       ) : status === "failed" ? (
         <CenteredNotice>
           <p className="text-base font-medium text-foreground">
@@ -325,6 +370,8 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
               : gt`Connecting to OpenBot…`}
           </span>
         </CenteredNotice>
+      ) : bridge && appView ? (
+        <AppView bridge={bridge} snapshot={snapshot} view={appView} id={search.id ?? null} />
       ) : bridge && owner && tab !== "chat" ? (
         <TabPanel
           key={`${owner.kind}:${owner.id}`}
@@ -344,6 +391,43 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
         <OpenBotHome bridge={bridge} snapshot={snapshot} />
       ) : null}
     </div>
+  );
+}
+
+function AppView({
+  bridge,
+  snapshot,
+  view,
+  id,
+}: {
+  readonly bridge: OpenBotBridge;
+  readonly snapshot: OpenBotSnapshot;
+  readonly view: "dashboard" | "email" | "marketplace";
+  readonly id: string | null;
+}) {
+  const { capabilities } = snapshot;
+  // Another server starts these screens over.
+  const key = snapshot.activeHostId;
+  if (view === "dashboard" && capabilities?.dashboard) {
+    return <OpenBotDashboard key={key} bridge={bridge} snapshot={snapshot} pageId={id} />;
+  }
+  if (view === "email" && capabilities?.email) {
+    return <OpenBotMail key={key} bridge={bridge} snapshot={snapshot} />;
+  }
+  if (view === "marketplace" && (capabilities?.installAgents || capabilities?.installSkills)) {
+    return (
+      <OpenBotMarket
+        key={key}
+        bridge={bridge}
+        snapshot={snapshot}
+        kind={id === "skill" ? "skill" : "agent"}
+      />
+    );
+  }
+  return (
+    <CenteredNotice>
+      <T>This OpenBot server does not offer this screen, or your account may not use it.</T>
+    </CenteredNotice>
   );
 }
 

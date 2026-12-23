@@ -1,6 +1,9 @@
+import { useNavigate } from "@tanstack/react-router";
 import { useGT } from "gt-react";
+import { PlusIcon } from "lucide-react";
 import { useState } from "react";
 
+import { Button } from "../components/ui/button";
 import { Switch } from "../components/ui/switch";
 import { cn } from "../lib/utils";
 import {
@@ -23,6 +26,7 @@ export function OpenBotSkillsPanel({
   readonly agentId: string;
 }) {
   const gt = useGT();
+  const navigate = useNavigate();
   const skills = useOpenBotData(
     `${snapshot.activeHostId}:${agentId}`,
     snapshot.changes.skills,
@@ -30,8 +34,25 @@ export function OpenBotSkillsPanel({
   );
   return (
     <OpenBotPage>
-      <OpenBotSection title={gt`Skills`}>
-        <OpenBotLoaded source={skills} empty={gt`No skills yet. Install them in OpenBot.`}>
+      <OpenBotSection
+        title={gt`Skills`}
+        action={
+          snapshot.capabilities?.installSkills ? (
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost-muted"
+              onClick={() =>
+                void navigate({ to: "/openbot", search: { view: "marketplace", id: "skill" } })
+              }
+            >
+              <PlusIcon />
+              {gt`Add from the marketplace`}
+            </Button>
+          ) : null
+        }
+      >
+        <OpenBotLoaded source={skills} empty={gt`No skills yet.`}>
           {(items) => (
             <OpenBotRows>
               {items.map((skill) => (

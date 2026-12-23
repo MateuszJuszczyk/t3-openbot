@@ -22,7 +22,10 @@ export const openbotSearchFromUrl = (raw: Record<string, unknown>): OpenBotWorks
     raw.view === "settings" ||
     raw.view === "new-agent" ||
     raw.view === "new-channel" ||
-    raw.view === "agent-settings"
+    raw.view === "agent-settings" ||
+    raw.view === "dashboard" ||
+    raw.view === "email" ||
+    raw.view === "marketplace"
       ? raw.view
       : undefined;
   const tab = OPENBOT_TABS.find((entry) => entry !== "chat" && entry === raw.tab);

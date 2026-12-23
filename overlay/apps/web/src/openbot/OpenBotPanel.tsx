@@ -5,6 +5,7 @@ import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
 import { Spinner } from "../components/ui/spinner";
 import { toastManager } from "../components/ui/toast";
+import { cn } from "../lib/utils";
 import type { OpenBotData } from "./useOpenBotData";
 
 export function showOpenBotError(title: string, error: unknown): void {
@@ -23,6 +24,54 @@ export function OpenBotPage({ children }: { readonly children: ReactNode }) {
         {children}
       </div>
     </div>
+  );
+}
+
+/** The same page for screens with columns. */
+export function OpenBotWidePage({ children }: { readonly children: ReactNode }) {
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain px-5 py-5 scrollbar-gutter-both">
+      <div className="mx-auto flex min-h-full w-full max-w-5xl min-w-0 flex-col gap-4">
+        {children}
+      </div>
+    </div>
+  );
+}
+
+/** One choice out of a short row, in the look of the header's tabs. */
+export function OpenBotPills<Id extends string>({
+  label,
+  items,
+  current,
+  onSelect,
+}: {
+  readonly label: string;
+  readonly items: readonly { readonly id: Id; readonly label: string }[];
+  readonly current: Id;
+  readonly onSelect: (id: Id) => void;
+}) {
+  return (
+    <nav
+      aria-label={label}
+      className="flex min-w-0 shrink items-center gap-0.5 overflow-x-auto [scrollbar-width:none]"
+    >
+      {items.map((item) => (
+        <button
+          key={item.id}
+          type="button"
+          aria-current={item.id === current ? "page" : undefined}
+          onClick={() => onSelect(item.id)}
+          className={cn(
+            "h-7 max-w-56 shrink-0 cursor-pointer truncate rounded-md px-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            item.id === current
+              ? "bg-accent text-foreground"
+              : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {item.label}
+        </button>
+      ))}
+    </nav>
   );
 }
 
