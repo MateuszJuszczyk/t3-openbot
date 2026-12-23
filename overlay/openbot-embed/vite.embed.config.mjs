@@ -44,6 +44,18 @@ function desktopBridge() {
       if (id.split("?")[0] !== analytics) return null;
       return "const track = () => undefined; export const desktopAnalytics = { track, scope: () => ({ track }) };";
     },
+    transform(code, id) {
+      if (/\/(?:speech|voice)-port\.ts$/.test(id)) {
+        return code.replaceAll("window.openbot", "globalThis.__t3OpenBotDesktop");
+      }
+      if (/@solidjs\/web\/dist\/web(?:\.\w+)?\.js$/.test(id)) {
+        return code.replace(
+          "props.mount || document.body",
+          "props.mount || globalThis.__t3OpenBotLayer || document.body",
+        );
+      }
+      return null;
+    },
   };
 }
 
@@ -172,6 +184,7 @@ export default defineConfig({
     alias: {
       "@openbot-ext": extSrc,
       "@openbot-renderer": NodePath.join(openbotRoot, "src/renderer/src"),
+      "@openbot-app": NodePath.join(openbotRoot, "src"),
     },
     dedupe: ["solid-js", "@solidjs/web", "@solidjs/signals"],
   },

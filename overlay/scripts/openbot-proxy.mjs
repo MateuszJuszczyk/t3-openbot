@@ -4,6 +4,7 @@
 import * as NodeHttp from "node:http";
 
 import { createRelay } from "./openbot-relay.mjs";
+import { createVoice } from "./openbot-voice.mjs";
 
 const HOST = process.env.OPENBOT_PROXY_HOST ?? "127.0.0.1";
 const PORT = Number(process.env.OPENBOT_PROXY_PORT ?? 28425);
@@ -21,7 +22,7 @@ const ALLOWED_PREFIXES = [
   "/v2/remote/",
 ];
 // The public marketplace catalog: reading only.
-const READ_ONLY_PREFIXES = ["/v1/skills/", "/v1/marketplace/agents/"];
+const READ_ONLY_PREFIXES = ["/v1/skills/", "/v1/marketplace/agents/", "/v1/plugins/"];
 const FORWARDED_REQUEST_HEADERS = [
   "content-type",
   "authorization",
@@ -88,6 +89,7 @@ const readBody = (req) =>
   });
 
 const relay = createRelay({ readBody, sendJson });
+const voice = createVoice({ sendJson });
 
 const server = NodeHttp.createServer(async (req, res) => {
   const origin = req.headers.origin;
@@ -107,6 +109,7 @@ const server = NodeHttp.createServer(async (req, res) => {
   }
   try {
     if (await relay(req, res, url.pathname, cors)) return;
+    if (await voice.handle(req, res, url.pathname, cors)) return;
   } catch {
     // The body was too large or the caller went away mid-request.
     if (!res.headersSent) sendJson(res, 400, { error: { code: "bad_request" } }, cors);
@@ -165,6 +168,7 @@ server.listen(PORT, HOST, () => {
 });
 
 const shutdown = () => {
+  void voice.stop().catch(() => undefined);
   server.close(() => process.exit(0));
   // A linked T3 Code window keeps its stream open.
   server.closeAllConnections();

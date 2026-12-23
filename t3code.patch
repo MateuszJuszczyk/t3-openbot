@@ -1,8 +1,8 @@
 diff --git a/.gitignore b/.gitignore
-index 1637f475fb..58dbc14d71 100644
+index 1637f475fb..2d59817745 100644
 --- a/.gitignore
 +++ b/.gitignore
-@@ -51,3 +51,13 @@ node_modules/
+@@ -51,3 +51,14 @@ node_modules/
  .pnpm-store/
  
  /packages/ssh/.ssh-launcher-test-*/
@@ -12,6 +12,7 @@ index 1637f475fb..58dbc14d71 100644
 +
 +# OpenBot embed build outputs (run bun scripts/build-openbot-embed.mjs)
 +apps/web/src/openbot/vendor/*
++openbot-embed/dist-voice/
 +!apps/web/src/openbot/vendor/openbot-embed.d.ts
 +!apps/web/src/openbot/vendor/openbot-embed.mjs.d.ts
 +!apps/web/src/openbot/vendor/openbot-embed-host.css

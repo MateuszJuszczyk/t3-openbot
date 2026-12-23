@@ -74,6 +74,31 @@ run(
   { cwd: openbotRoot, env: { ...process.env, OPENBOT_EMBED_PART: "settings" } },
 );
 
+const voiceDir = NodePath.join(repoRoot, "openbot-embed/dist-voice");
+NodeFS.rmSync(voiceDir, { recursive: true, force: true });
+run(
+  "bunx",
+  ["vite", "build", "--config", NodePath.join(repoRoot, "openbot-embed/vite.voice.config.mjs")],
+  { cwd: openbotRoot },
+);
+
+// Each local model runs in a process of its own, which loads a native module by path.
+for (const host of ["voice-speech-host", "voice-transcription-host"]) {
+  const entry = NodePath.join(openbotRoot, `src/main/${host}.ts`);
+  const outfile = NodePath.join(voiceDir, `${host}.cjs`);
+  run("bun", ["build", entry, "--target=node", "--format=cjs", `--outfile=${outfile}`]);
+}
+
+// The engine of the local voices, checked against OpenBot's own checksums. Without it the voice
+// conversation still works with a cloud voice or the OpenBot app's engine.
+const engine = NodeChildProcess.spawnSync("bun", ["scripts/prepare-voice.ts", "--runtime-only"], {
+  stdio: "inherit",
+  cwd: openbotRoot,
+});
+if (engine.status !== 0) {
+  console.warn("Local voices need the OpenBot app here: their engine could not be downloaded.");
+}
+
 const embedPath = NodePath.join(vendorDir, "openbot-embed.mjs");
 if (!NodeFS.existsSync(embedPath)) {
   console.error("Build failed: openbot-embed.mjs missing");

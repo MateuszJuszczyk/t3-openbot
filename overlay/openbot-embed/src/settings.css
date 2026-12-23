@@ -15,7 +15,38 @@ body,
   background: var(--t3-background, var(--openbot-bg-canvas));
 }
 
+/* One page needs no list of pages beside it. */
+.t3-settings[data-page="voice"] .settings-page {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.t3-settings[data-page="voice"] .settings-page-nav {
+  display: none;
+}
+
+.t3-settings[data-page="voice"] .settings-page-content {
+  grid-column: 1;
+}
+
 /* T3 Code's own header names the page and leaves it. */
 .t3-settings .settings-page-close {
+  display: none;
+}
+
+/* T3 Code's header names the marketplace and switches between its kinds. */
+.t3-settings[data-page="apps"] :is(.marketplace-nav-title, .marketplace-nav > nav),
+.t3-settings[data-page="apps"] .skills-marketplace-topbar:empty {
+  display: none;
+}
+
+.t3-settings[data-page="apps"] .marketplace-nav-heading {
+  margin-top: 0;
+}
+
+.t3-settings[data-page="apps"] .skills-marketplace:not(:has(.marketplace-nav-group)) {
+  grid-template-columns: 0 minmax(0, 1fr);
+}
+
+.t3-settings[data-page="apps"] .marketplace-nav:not(:has(.marketplace-nav-group)) {
   display: none;
 }

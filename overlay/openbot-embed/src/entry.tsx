@@ -5,10 +5,11 @@ import "@openbot/charts/charts.css";
 import { parseChatChart } from "@openbot/contracts/chat-chart";
 import { parseChatVisualMessage } from "@openbot/contracts/chat-visual";
 import { AgentAvatar } from "@openbot/ui/features/agents/AgentAvatar";
+import { Toaster } from "@openbot/ui";
 import { TextProvider } from "@openbot/ui/text";
 import { render } from "@solidjs/web";
 import { createSignal, onCleanup, Show } from "solid-js";
-import "@openbot-ext/extension.css";
+import "./embed.css";
 import { avatarAgent } from "@openbot-ext/agent-look";
 import { syncIconAnimations } from "@openbot-ext/icon-animations";
 import { useStorageArea } from "@openbot-ext/extension-storage";
@@ -17,6 +18,7 @@ import { BridgeController, createOpenBotBridge } from "./bridge-controller";
 import { createLocalStorageArea, installChromeShim } from "./chrome-shim";
 import { EmbedApp } from "./EmbedApp";
 import type { SettingsFrame } from "./settings-entry";
+import { VoiceConversation } from "./VoiceConversation";
 import { dashboardPageDocument } from "./dashboard-features";
 import { MAIL_PICTURE_ATTRIBUTE, mailDocument } from "./email-features";
 import type {
@@ -26,6 +28,7 @@ import type {
   OpenBotMountOptions,
   OpenBotPlushMountOptions,
   OpenBotSettingsMountOptions,
+  OpenBotVoiceMountOptions,
 } from "./types";
 
 installChromeShim(createLocalStorageArea());
@@ -224,6 +227,60 @@ function applyColorScheme(host: HTMLElement, scheme: "light" | "dark"): void {
   }
 }
 
+/** Fills a shadow root with OpenBot's styles and a place to draw in. */
+function openShadow(shadowRoot: ShadowRoot, colorScheme: "light" | "dark") {
+  const host = document.createElement("div");
+  host.className = "openbot-shadow-root";
+  shadowRoot.appendChild(host);
+  applyColorScheme(host, colorScheme);
+  return host;
+}
+
+/** OpenBot's voice conversation, drawn over the top of the element that holds the shadow root. */
+export function mountOpenBotVoice(
+  shadowRoot: ShadowRoot,
+  options: OpenBotVoiceMountOptions,
+): OpenBotMountedView {
+  const host = openShadow(shadowRoot, options.colorScheme);
+  // Its tooltips and messages would otherwise land in T3 Code's page, without styles.
+  const layer = document.createElement("div");
+  shadowRoot.appendChild(layer);
+  const layers = globalThis as { __t3OpenBotLayer?: HTMLElement | undefined };
+  let disposeRender: (() => void) | null = null;
+  let disposed = false;
+  void readChartStyles().then((styles) => {
+    if (disposed) return;
+    shadowRoot.adoptedStyleSheets = [styles];
+    host.style.cssText =
+      "position: static; display: block; height: 0; overflow: visible; --left-header-height: 1px; --window-solid-frame: var(--background);";
+    layers.__t3OpenBotLayer = layer;
+    disposeRender = render(
+      () => (
+        <TextProvider locale={locale} formatLocale={formatLocale("system", navigator.language)}>
+          <VoiceConversation
+            controller={options.bridge as BridgeController}
+            agentId={options.agentId}
+            onOpenSettings={options.onOpenSettings}
+            onEnd={options.onEnd}
+          />
+          <Toaster />
+        </TextProvider>
+      ),
+      host,
+    );
+  });
+  return {
+    setColorScheme: (scheme) => applyColorScheme(host, scheme),
+    dispose() {
+      disposed = true;
+      disposeRender?.();
+      if (layers.__t3OpenBotLayer === layer) layers.__t3OpenBotLayer = undefined;
+      host.remove();
+      layer.remove();
+    },
+  };
+}
+
 /** Fills an empty frame with OpenBot's settings. */
 export function mountOpenBotSettings(
   frame: HTMLIFrameElement,
@@ -233,6 +290,7 @@ export function mountOpenBotSettings(
   const { contentDocument: page, contentWindow } = frame;
   if (!page || !contentWindow) throw new Error("The settings frame did not open.");
   const connection = controller.settingsConnection();
+  const { voice } = controller.desktop;
   const inner = contentWindow as unknown as {
     __t3OpenBotSettings: SettingsFrame;
     __t3OpenBotScheme?: (scheme: "light" | "dark") => void;
@@ -247,8 +305,14 @@ export function mountOpenBotSettings(
     );
   matchBackground();
   inner.__t3OpenBotSettings = {
+    page: options.page,
+    apiBaseUrl: controller.connectorUrl,
     colorScheme: options.colorScheme,
     connection,
+    voiceHost: () => ({
+      getGeminiLiveStatus: voice.getGeminiLiveStatus,
+      setGeminiLiveKey: voice.setGeminiLiveKey,
+    }),
     onOpenAgent: options.onOpenAgent,
     onOpenLink: options.onOpenLink,
     onServerChanged: () => void controller.refreshHosts(),

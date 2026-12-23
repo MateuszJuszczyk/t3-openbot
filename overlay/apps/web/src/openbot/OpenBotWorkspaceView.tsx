@@ -92,7 +92,7 @@ export interface OpenBotWorkspaceSearch {
     /** Its page is in `id`. */
     | "dashboard"
     | "email"
-    /** `id` says whether it lists agents or skills. In `settings` it names the page. */
+    /** `id` says whether it lists apps, agents or skills. In `settings` it names the page. */
     | "marketplace";
 }
 
@@ -122,9 +122,11 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
   const showSignIn = status === "signed_out" || status === "proxy_offline";
   const settingsPage =
     search.view === "settings" && status === "ready"
-      ? search.id === "app"
-        ? "app"
-        : "server"
+      ? search.id === "server"
+        ? "server"
+        : search.id === "app"
+          ? "app"
+          : "voice"
       : null;
   const isUtilityView =
     search.view === "settings" ||
@@ -156,6 +158,15 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     }
     return true;
   });
+  const marketKinds = [
+    ...(capabilities?.apps ? [{ id: "app" as const, label: gt`Apps` }] : []),
+    ...(capabilities?.installAgents ? [{ id: "agent" as const, label: gt`Agents` }] : []),
+    ...(capabilities?.installSkills ? [{ id: "skill" as const, label: gt`Skills` }] : []),
+  ];
+  const marketKind =
+    appView === "marketplace" && status === "ready"
+      ? (marketKinds.find((entry) => entry.id === search.id) ?? marketKinds[0])?.id
+      : undefined;
   const tab = owner && search.tab && tabs.includes(search.tab) ? search.tab : "chat";
   const goHome = () => void navigate({ to: "/openbot", search: {} });
 
@@ -304,11 +315,22 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
           <OpenBotPills
             label={gt`Settings`}
             items={[
+              { id: "voice", label: gt`Voice` },
               { id: "server", label: gt`Server` },
               { id: "app", label: gt`App` },
             ]}
             current={settingsPage}
             onSelect={(id) => void navigate({ to: "/openbot", search: { view: "settings", id } })}
+          />
+        ) : null}
+        {marketKind ? (
+          <OpenBotPills
+            label={gt`Marketplace`}
+            items={marketKinds}
+            current={marketKind}
+            onSelect={(id) =>
+              void navigate({ to: "/openbot", search: { view: "marketplace", id } })
+            }
           />
         ) : null}
         {owner ? (
@@ -348,8 +370,12 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
         <OpenBotSignInCard bridge={bridge} snapshot={snapshot} />
       ) : showShadowUtility ? (
         <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" />
-      ) : bridge && settingsPage === "server" ? (
-        <OpenBotSettings key={snapshot.activeHostId} bridge={bridge} />
+      ) : bridge && settingsPage && settingsPage !== "app" ? (
+        <OpenBotSettings
+          key={`${snapshot.activeHostId}:${settingsPage}`}
+          bridge={bridge}
+          page={settingsPage}
+        />
       ) : status === "failed" ? (
         <CenteredNotice>
           <p className="text-base font-medium text-foreground">
@@ -371,7 +397,12 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
           </span>
         </CenteredNotice>
       ) : bridge && appView ? (
-        <AppView bridge={bridge} snapshot={snapshot} view={appView} id={search.id ?? null} />
+        <AppView
+          bridge={bridge}
+          snapshot={snapshot}
+          view={appView}
+          id={marketKind ?? search.id ?? null}
+        />
       ) : bridge && owner && tab !== "chat" ? (
         <TabPanel
           key={`${owner.kind}:${owner.id}`}
@@ -414,15 +445,11 @@ function AppView({
   if (view === "email" && capabilities?.email) {
     return <OpenBotMail key={key} bridge={bridge} snapshot={snapshot} />;
   }
-  if (view === "marketplace" && (capabilities?.installAgents || capabilities?.installSkills)) {
-    return (
-      <OpenBotMarket
-        key={key}
-        bridge={bridge}
-        snapshot={snapshot}
-        kind={id === "skill" ? "skill" : "agent"}
-      />
-    );
+  if (view === "marketplace" && id === "app") {
+    return <OpenBotSettings key={key} bridge={bridge} page="apps" />;
+  }
+  if (view === "marketplace" && (id === "agent" || id === "skill")) {
+    return <OpenBotMarket key={`${key}:${id}`} bridge={bridge} snapshot={snapshot} kind={id} />;
   }
   return (
     <CenteredNotice>

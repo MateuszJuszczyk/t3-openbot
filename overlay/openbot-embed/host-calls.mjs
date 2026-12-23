@@ -36,6 +36,17 @@ const NAMES = [
   "hostAgentDefaultsCalls",
   "machineCalls",
   "storageCalls",
+  "connectorTarget",
+  "githubPort",
+  "onePasswordPort",
+  "bitwardenPort",
+  "passwordManagersPort",
+  "webMessaging",
+  "webWhatsApp",
+  "whatsappPort",
+  "webWhatsAppAgent",
+  "whatsappAgentPort",
+  "connectors",
 ];
 
 export function writeHostCalls(openbotRoot, target) {

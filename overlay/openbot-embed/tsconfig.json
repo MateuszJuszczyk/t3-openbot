@@ -5,7 +5,11 @@
     "jsx": "preserve",
     "jsxImportSource": "@solidjs/web",
     "types": ["../.openbot-src/node_modules/vite/client"],
-    "paths": { "@openbot-ext/*": ["../.openbot-src/apps/browser-extension/src/*"] }
+    "paths": {
+      "@openbot-app/*": ["../.openbot-src/src/*"],
+      "@openbot-ext/*": ["../.openbot-src/apps/browser-extension/src/*"],
+      "@openbot-renderer/*": ["../.openbot-src/src/renderer/src/*"]
+    }
   },
   "files": [
     "../.openbot-src/apps/browser-extension/src/env.d.ts",

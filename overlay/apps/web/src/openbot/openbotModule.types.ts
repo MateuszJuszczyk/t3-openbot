@@ -6,11 +6,13 @@ import type {
   OpenBotMountOptions,
   OpenBotPlushMountOptions,
   OpenBotSettingsMountOptions,
+  OpenBotVoiceMountOptions,
 } from "./openbot-api.types";
 
 export interface OpenBotModule {
   createOpenBotBridge(options?: { readonly apiBaseUrl?: string }): OpenBotBridge;
   mountOpenBotView(shadowRoot: ShadowRoot, options: OpenBotMountOptions): OpenBotMountedView;
+  mountOpenBotVoice(shadowRoot: ShadowRoot, options: OpenBotVoiceMountOptions): OpenBotMountedView;
   mountOpenBotSettings(
     frame: HTMLIFrameElement,
     options: OpenBotSettingsMountOptions,

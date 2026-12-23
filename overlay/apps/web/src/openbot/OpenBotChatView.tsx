@@ -31,6 +31,7 @@ import {
   type RoutineRunStatus,
 } from "./openbotTimeline";
 import { useOpenBotData } from "./useOpenBotData";
+import { OpenBotVoice } from "./OpenBotVoice";
 import type { OpenBotBridge, OpenBotChatMessage, OpenBotSnapshot } from "./openbot-api.types";
 
 /** How far from the end still counts as reading the newest message. */
@@ -268,10 +269,21 @@ function Conversation({
     onBranch: chat && capabilities?.threadBranches ? branch : null,
   };
   const name = agent?.name ?? channelInfo?.name ?? "OpenBot";
+  // Like in OpenBot: a voice conversation belongs to the bot's own chat, not to its threads.
+  const voiceAgentId = agent && chat && chat.taskId === null && !chat.draftThread ? agent.id : null;
+  const [talkingTo, setTalkingTo] = useState<string | null>(null);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       <div className="relative flex min-h-0 flex-1 flex-col">
+        {bridge && voiceAgentId && talkingTo === voiceAgentId ? (
+          <OpenBotVoice
+            key={voiceAgentId}
+            bridge={bridge}
+            agentId={voiceAgentId}
+            onEnd={() => setTalkingTo(null)}
+          />
+        ) : null}
         <div
           ref={scrollRef}
           onScroll={onScroll}
@@ -452,6 +464,14 @@ function Conversation({
           placeholder={mode === "channel" ? gt`Message #${{ name }}` : gt`Message ${{ name }}`}
           takesFiles={chat ? chat.takesFiles : true}
           dictation={capabilities?.dictation ?? false}
+          voice={
+            voiceAgentId
+              ? {
+                  open: talkingTo === voiceAgentId,
+                  toggle: () => setTalkingTo(talkingTo === voiceAgentId ? null : voiceAgentId),
+                }
+              : null
+          }
           sending={sending}
           running={running}
           onSend={scrollToEnd}

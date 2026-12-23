@@ -547,7 +547,9 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
                   <T>Up next and workflows</T>
                 </MenuItem>
               ) : null}
-              {snapshot.capabilities?.installAgents || snapshot.capabilities?.installSkills ? (
+              {snapshot.capabilities?.apps ||
+              snapshot.capabilities?.installAgents ||
+              snapshot.capabilities?.installSkills ? (
                 <MenuItem onClick={() => goOpenBot({ view: "marketplace" })}>
                   <StoreIcon />
                   <T>Marketplace</T>

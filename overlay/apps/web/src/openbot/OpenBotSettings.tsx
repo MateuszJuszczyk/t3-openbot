@@ -8,8 +8,14 @@ import { loadOpenBotEmbed } from "./loadOpenBotEmbed";
 import { showOpenBotError } from "./OpenBotPanel";
 import type { OpenBotBridge, OpenBotMountedView } from "./openbot-api.types";
 
-/** OpenBot's own server settings, in a frame because their menus and dialogs fill a whole page. */
-export function OpenBotSettings({ bridge }: { readonly bridge: OpenBotBridge }) {
+/** OpenBot's own settings pages, in a frame because their menus and dialogs fill a whole page. */
+export function OpenBotSettings({
+  bridge,
+  page,
+}: {
+  readonly bridge: OpenBotBridge;
+  readonly page: "voice" | "server" | "apps";
+}) {
   const gt = useGT();
   const navigate = useNavigate();
   const appearance = useRenderedAppearance();
@@ -20,7 +26,10 @@ export function OpenBotSettings({ bridge }: { readonly bridge: OpenBotBridge }) 
     (id: string) => void navigate({ to: "/openbot", search: { kind: "agent", id } }),
   );
   const fail = useEffectEvent((error: unknown) =>
-    showOpenBotError(gt`Could not open OpenBot's settings`, error),
+    showOpenBotError(
+      page === "apps" ? gt`Could not open the apps` : gt`Could not open OpenBot's settings`,
+      error,
+    ),
   );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fills the frame with OpenBot's Solid pages and closes their connection with it
@@ -32,6 +41,7 @@ export function OpenBotSettings({ bridge }: { readonly bridge: OpenBotBridge }) 
         if (disposed || !frame) return;
         viewRef.current = embed.mountOpenBotSettings(frame, {
           bridge,
+          page,
           colorScheme: scheme(),
           onOpenAgent: (id) => openAgent(id),
           onOpenLink: (url) => {
@@ -48,7 +58,7 @@ export function OpenBotSettings({ bridge }: { readonly bridge: OpenBotBridge }) 
       viewRef.current?.dispose();
       viewRef.current = null;
     };
-  }, [bridge]);
+  }, [bridge, page]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- passes the theme on to the frame
   useEffect(() => viewRef.current?.setColorScheme(appearance), [appearance]);
@@ -57,7 +67,13 @@ export function OpenBotSettings({ bridge }: { readonly bridge: OpenBotBridge }) 
     // oxlint-disable-next-line react/iframe-missing-sandbox -- shows our own bundle, which shares this window's OpenBot connection
     <iframe
       ref={frameRef}
-      title={gt`Server settings`}
+      title={
+        page === "voice"
+          ? gt`Voice settings`
+          : page === "apps"
+            ? gt`Marketplace apps`
+            : gt`Server settings`
+      }
       className="min-h-0 w-full flex-1 border-0 bg-background"
     />
   );

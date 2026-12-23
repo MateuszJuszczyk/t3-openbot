@@ -6,9 +6,17 @@ import {
 import { HOSTED_SITES_CAPABILITY } from "@openbot/contracts/team-protocol/hosted-sites-v1";
 import { runTeamEffect } from "@openbot/team-client";
 import { manageOpenBotMcp } from "@openbot/team-client/team-admin-requests";
-import type { SettingsPagePlacement } from "@openbot/ui/features/settings/SettingsDialogShell";
+import { toAgentProfile } from "@openbot/ui/features/agents/agent-profile";
+import {
+  SettingsDialogShell,
+  type SettingsPagePlacement,
+} from "@openbot/ui/features/settings/SettingsDialogShell";
+import { useText } from "@openbot/ui/text";
 import type { HostFile } from "@openbot-ext/attachment-media";
 import { ServerSettingsModal } from "@openbot-renderer/features/servers/ServerSettingsModal";
+import { createSettingsVoiceStore } from "@openbot-renderer/features/settings/settings-voice-store";
+import { SettingsVoiceTab } from "@openbot-renderer/features/settings/SettingsVoiceTab";
+import { codexLiveAccess } from "@openbot-renderer/features/speech/codex-live-access";
 import { createWebProviderSettings } from "@openbot-renderer/features/web-client/web-provider-admin";
 import { createWebServerSettings } from "@openbot-renderer/features/web-client/web-server-settings";
 import {
@@ -29,11 +37,49 @@ export function platform(): "darwin" | "win32" | "linux" {
 }
 
 export interface SettingsPageProps {
+  apiBaseUrl: string;
   connection: SettingsConnection;
   host: Awaited<ReturnType<typeof createSettingsHost>>;
   onOpenAgent: (agentId: string) => void;
   onOpenLink: (url: string) => void;
   onServerChanged: () => void;
+}
+
+/** OpenBot's Settings → Voice: speech recognition, reply voices, their keys and live voice. */
+export function VoiceSettingsPage(props: SettingsPageProps) {
+  const { t } = useText();
+  const store = createSettingsVoiceStore(() => true);
+  const [status, setStatus] = createSignal<AgentStatus | null>(null);
+  const [mounts, setMounts] = createSignal<SettingsPagePlacement | undefined>();
+  void props.host.readStatus().then(setStatus, () => undefined);
+  return (
+    <>
+      <SettingsPageFrame
+        heading={null}
+        onMounts={setMounts}
+        onEscape={() => undefined}
+        onClose={() => undefined}
+      />
+      <SettingsDialogShell
+        class="app-settings-modal-shell"
+        page={mounts()}
+        open
+        title={t("settings.tab.voice.title")}
+        description={t("settings.tab.voice.description")}
+        sidebar={null}
+        contentKey="voice"
+      >
+        <div class="settings-modal-tab-panel" data-tab="voice" data-selected="">
+          <SettingsVoiceTab
+            store={store}
+            selectMount={undefined}
+            codexLiveAccess={codexLiveAccess(status()?.providers)}
+            platform={platform()}
+          />
+        </div>
+      </SettingsDialogShell>
+    </>
+  );
 }
 
 function saveFile(file: HostFile): void {
@@ -54,6 +100,28 @@ const noBrowser = new Proxy(
   },
 );
 
+/** The web client's requests to the connected server, for the page that is open. */
+export function createPageCalls(
+  { connection, host }: SettingsPageProps,
+  server: () => ReturnType<typeof serverSummary>,
+) {
+  const agents = () => structuredClone([...connection.agents()]);
+  const calls = createHostCalls({
+    server,
+    hostRequest: () => host.request,
+    saveFile,
+    workspace: {
+      state: { capabilities: connection.granted },
+      runtime: { download: connection.download },
+      onHostEvent: connection.onHostEvent,
+      listShownAgents: async () => agents(),
+      profiles: () => agents().map(toAgentProfile),
+    },
+  });
+  onCleanup(calls.webMessaging.dispose);
+  return calls;
+}
+
 /** OpenBot's server settings, as its web client opens them. */
 export function ServerSettingsPage(props: SettingsPageProps) {
   const { connection, host } = props;
@@ -69,17 +137,7 @@ export function ServerSettingsPage(props: SettingsPageProps) {
 
   const hostRequest = () => host.request;
   const listShownAgents = async () => structuredClone([...connection.agents()]);
-  const calls = createHostCalls({
-    server,
-    hostRequest,
-    saveFile,
-    workspace: {
-      state: { capabilities: granted },
-      runtime: { download: connection.download },
-      onHostEvent: connection.onHostEvent,
-      listShownAgents,
-    },
-  });
+  const calls = createPageCalls(props, server);
   const settings = createWebServerSettings({
     server,
     admin: () => host.admin,

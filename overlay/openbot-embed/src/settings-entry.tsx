@@ -5,16 +5,22 @@ import { useStorageArea } from "@openbot-ext/extension-storage";
 import { LayoutProvider } from "@openbot-renderer/layout";
 import { PlatformProvider } from "@openbot-renderer/platform";
 import { render } from "@solidjs/web";
+import { Match, Switch } from "solid-js";
 
+import { AppsPage } from "./AppsPage";
 import { createLocalStorageArea, installChromeShim } from "./chrome-shim";
-import { platform, ServerSettingsPage } from "./SettingsPages";
+import { connectorVoice } from "./connector-voice";
+import { platform, ServerSettingsPage, VoiceSettingsPage } from "./SettingsPages";
 import "./settings.css";
 import { createSettingsHost, type SettingsConnection } from "./settings-host";
 
 /** Runs inside a frame of its own, so OpenBot's menus and dialogs behave as on its own page. */
 export interface SettingsFrame {
+  readonly page: "voice" | "server" | "apps";
+  readonly apiBaseUrl: string;
   readonly colorScheme: "light" | "dark";
   readonly connection: SettingsConnection;
+  readonly voiceHost: () => Record<string, unknown>;
   readonly onOpenAgent: (agentId: string) => void;
   readonly onOpenLink: (url: string) => void;
   readonly onServerChanged: () => void;
@@ -38,8 +44,12 @@ async function start(): Promise<void> {
   document.documentElement.dir = localeDirection(locale);
   setColorScheme(frame.colorScheme);
   await loadLocale(locale).catch(() => undefined);
+  (globalThis as { __t3OpenBotDesktop?: unknown }).__t3OpenBotDesktop = {
+    voice: { ...frame.voiceHost(), ...connectorVoice(frame.apiBaseUrl) },
+  };
   const host = await createSettingsHost(frame.connection);
   const props = {
+    apiBaseUrl: frame.apiBaseUrl,
     connection: frame.connection,
     host,
     onOpenAgent: frame.onOpenAgent,
@@ -55,8 +65,15 @@ async function start(): Promise<void> {
           appInfo={{ name: "OpenBot", version: "web", platform: platform(), variant: "production" }}
         >
           <LayoutProvider>
-            <main class="t3-settings">
-              <ServerSettingsPage {...props} />
+            <main class="t3-settings" data-page={frame.page}>
+              <Switch fallback={<ServerSettingsPage {...props} />}>
+                <Match when={frame.page === "voice"}>
+                  <VoiceSettingsPage {...props} />
+                </Match>
+                <Match when={frame.page === "apps"}>
+                  <AppsPage {...props} />
+                </Match>
+              </Switch>
             </main>
           </LayoutProvider>
         </PlatformProvider>

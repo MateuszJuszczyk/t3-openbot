@@ -27,7 +27,7 @@ import { toastManager } from "../components/ui/toast";
 import { randomUUID } from "../lib/utils";
 import { useDebouncedValue } from "../state/queries";
 import { OpenBotAvatar } from "./OpenBotAvatar";
-import { OpenBotLoaded, OpenBotPills, OpenBotWidePage, showOpenBotError } from "./OpenBotPanel";
+import { OpenBotLoaded, OpenBotWidePage, showOpenBotError } from "./OpenBotPanel";
 import { useOpenBotModule } from "./openBotEmbedModule";
 import { useOpenBotData } from "./useOpenBotData";
 import type {
@@ -56,18 +56,9 @@ interface MoreItems {
 export function OpenBotMarket({
   bridge,
   snapshot,
-  kind: wantedKind,
+  kind,
 }: MarketProps & { readonly kind: OpenBotMarketKind }) {
   const gt = useGT();
-  const navigate = useNavigate();
-  const { capabilities } = snapshot;
-  const kinds = [
-    ...(capabilities?.installAgents ? [{ id: "agent" as const, label: gt`Agents` }] : []),
-    ...(capabilities?.installSkills ? [{ id: "skill" as const, label: gt`Skills` }] : []),
-  ];
-  const kind = kinds.some((entry) => entry.id === wantedKind)
-    ? wantedKind
-    : (kinds[0]?.id ?? "agent");
   const categories: Readonly<Record<string, string>> = {
     [EVERY_CATEGORY]: gt`All categories`,
     productivity: gt`Productivity`,
@@ -107,14 +98,6 @@ export function OpenBotMarket({
   return (
     <OpenBotWidePage>
       <div className="flex flex-wrap items-center gap-2">
-        <OpenBotPills
-          label={gt`Marketplace`}
-          items={kinds}
-          current={kind}
-          onSelect={(value) =>
-            void navigate({ to: "/openbot", search: { view: "marketplace", id: value } })
-          }
-        />
         <span className="flex-1" />
         <Select
           value={category}

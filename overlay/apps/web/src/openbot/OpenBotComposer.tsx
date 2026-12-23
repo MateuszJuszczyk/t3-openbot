@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { FileIcon, MicIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
+import { AudioLinesIcon, FileIcon, MicIcon, PaperclipIcon, SquareIcon, XIcon } from "lucide-react";
 import {
   type ClipboardEvent,
   type KeyboardEvent,
@@ -58,6 +58,8 @@ interface OpenBotComposerProps {
   readonly placeholder: string;
   readonly takesFiles: boolean;
   readonly dictation: boolean;
+  /** Null where OpenBot has no voice conversation, such as in threads and channels. */
+  readonly voice: { readonly open: boolean; readonly toggle: () => void } | null;
   readonly sending: boolean;
   /** The agent is answering and can be stopped. */
   readonly running: boolean;
@@ -431,6 +433,31 @@ export function OpenBotComposer(props: OpenBotComposerProps) {
                   ) : (
                     <MicIcon />
                   )}
+                </SharedTooltipTrigger>
+              ) : null}
+              {props.agent && props.voice ? (
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-pressed={props.voice.open}
+                      onClick={props.voice.toggle}
+                      aria-label={
+                        props.voice.open
+                          ? gt`End the voice conversation`
+                          : gt`Talk to ${{ name: props.agent.name }}`
+                      }
+                    />
+                  }
+                  label={
+                    props.voice.open
+                      ? gt`End the voice conversation`
+                      : gt`Talk to ${{ name: props.agent.name }}`
+                  }
+                >
+                  <AudioLinesIcon />
                 </SharedTooltipTrigger>
               ) : null}
               <div className="flex min-w-0 flex-1 items-center justify-end gap-2">

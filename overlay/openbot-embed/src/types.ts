@@ -215,6 +215,7 @@ export interface OpenBotCapabilities {
   readonly emailSuggest: boolean;
   readonly emailBcc: boolean;
   /** Adding from the marketplace is for people who manage the server. */
+  readonly apps: boolean;
   readonly installAgents: boolean;
   readonly installSkills: boolean;
 }
@@ -853,9 +854,19 @@ export interface OpenBotMountOptions {
   readonly onClose?: () => void;
 }
 
+export interface OpenBotVoiceMountOptions {
+  readonly bridge: OpenBotBridge;
+  readonly colorScheme: "light" | "dark";
+  readonly agentId: string;
+  readonly onOpenSettings: () => void;
+  readonly onEnd: () => void;
+}
+
 export interface OpenBotSettingsMountOptions {
   readonly bridge: OpenBotBridge;
   readonly colorScheme: "light" | "dark";
+  /** OpenBot's voice settings, those of the connected server, or its marketplace apps. */
+  readonly page: "voice" | "server" | "apps";
   readonly onOpenAgent: (agentId: string) => void;
   readonly onOpenLink: (url: string) => void;
   readonly onFailed: (message: string) => void;

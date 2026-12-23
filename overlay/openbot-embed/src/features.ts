@@ -1,5 +1,9 @@
 import type { ConversationSearchPage, StoredFileRow } from "@openbot/contracts/ipc";
-import { isQueueSnapshot, STORAGE_CAPABILITY } from "@openbot/contracts/ipc";
+import {
+  isQueueSnapshot,
+  MCP_SERVERS_CAPABILITY,
+  STORAGE_CAPABILITY,
+} from "@openbot/contracts/ipc";
 import { isDynamicRecord, isString } from "@openbot/contracts/runtime-values";
 import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { AGENT_INSTALL_CAPABILITY } from "@openbot/contracts/team-protocol/agent-install-v1";
@@ -117,6 +121,7 @@ export function readCapabilities(
     emailFiles: has(EMAIL_FILES_CAPABILITY),
     emailSuggest: has(EMAIL_SUGGEST_CAPABILITY),
     emailBcc: has(EMAIL_BCC_CAPABILITY),
+    apps: manages && has(MCP_SERVERS_CAPABILITY),
     installAgents: manages && has(AGENT_INSTALL_CAPABILITY),
     installSkills: manages && has(SKILLS_ADMIN_CAPABILITY),
   };

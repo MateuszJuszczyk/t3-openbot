@@ -28,6 +28,7 @@ import {
   type RemoteTeamMember,
 } from "@openbot/team-client/remote-directory";
 import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
+import type { AgentProfile } from "@openbot/ui/data";
 import { ACCOUNT_API_URL } from "@openbot-ext/account";
 import type { HostFile } from "@openbot-ext/attachment-media";
 import { type ExtensionSession, hostKeys, hostListCache } from "@openbot-ext/extension-storage";
@@ -62,6 +63,7 @@ export interface HostCallsContext {
     readonly runtime: { readonly download: (attachmentId: string) => Promise<HostFile> };
     readonly onHostEvent: (listener: (event: HostEvent) => void) => () => void;
     readonly listShownAgents: () => Promise<ClientAgentSummary[]>;
+    readonly profiles: () => AgentProfile[];
   };
 }
 

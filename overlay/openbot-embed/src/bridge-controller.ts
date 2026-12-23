@@ -63,6 +63,7 @@ import type {
   OpenBotPendingTakeover,
   OpenBotSnapshot,
 } from "./types";
+import { VoiceDesktop } from "./voice-desktop";
 
 const DEFAULT_API = "http://127.0.0.1:28425";
 const PROXY_RETRY_MS = 5_000;
@@ -443,11 +444,30 @@ export class BridgeController implements OpenBotBridge {
     attachment: (file) => this.mapAttachment(file),
   });
 
-  private readonly eventListeners = new Set<(event: RemoteTeamEvent) => void>();
+  /** What OpenBot's voice conversation needs from its desktop app. */
+  readonly desktop: VoiceDesktop;
 
   constructor(apiBaseUrl?: string) {
     this.apiBaseUrl = apiBaseUrl ?? DEFAULT_API;
+    this.desktop = new VoiceDesktop(this.apiBaseUrl, () => {
+      const { workspace } = this;
+      if (!workspace) throw new Error("OpenBot is not connected.");
+      return {
+        request: (...args) => workspace.request(...args),
+        hostId: this.server.hostId ?? "",
+        granted: this.granted,
+        isMainThread: (agentId, threadId) => {
+          const { chat } = workspace.state;
+          return chat?.agentId === agentId && chat.taskId === null && chat.threadId === threadId;
+        },
+        reloadChat: () => workspace.reloadChat(),
+      };
+    });
     this.snapshot = this.buildSnapshot();
+  }
+
+  get connectorUrl(): string {
+    return this.apiBaseUrl;
   }
 
   /** The connected server as OpenBot's settings pages use it, until closed. */
@@ -472,9 +492,8 @@ export class BridgeController implements OpenBotBridge {
           structuredClone(upload) as never,
         ),
       download: (attachmentId: string) => connection.download(attachmentId),
-      onHostEvent: (listener: (event: RemoteTeamEvent) => void) => {
-        this.eventListeners.add(listener);
-        const stop = () => void this.eventListeners.delete(listener);
+      onHostEvent: (listener: Parameters<VoiceDesktop["onHostEvent"]>[0]) => {
+        const stop = this.desktop.onHostEvent(listener);
         stops.add(stop);
         return stop;
       },
@@ -1083,6 +1102,7 @@ export class BridgeController implements OpenBotBridge {
   }
 
   private clearWorkspace(): void {
+    this.desktop.connectionLost();
     this.disposeWorkspaceSync?.();
     this.disposeWorkspaceSync = null;
     this.workspace?.dispose();
@@ -1099,7 +1119,7 @@ export class BridgeController implements OpenBotBridge {
           this.trackRequests(event);
           this.trackChanges(event);
           this.workspace?.handleEvent(event);
-          for (const listener of [...this.eventListeners]) listener(event);
+          if (this.workspace) this.desktop.handleEvent(event);
           this.publish();
         },
         sync: (message) => this.workspace?.receiveSync(message),
@@ -1107,6 +1127,7 @@ export class BridgeController implements OpenBotBridge {
           if (update.hostId !== this.server.hostId) return;
           this.workspace?.connection(update);
           this.server = { ...this.server, offline: update.state === "offline" };
+          if (update.state === "offline") this.desktop.connectionLost();
           if (update.state === "offline" && !update.code && this.server.status === "ready")
             void this.reconnects.reconnect(update.hostId);
           if (update.state === "online") {
