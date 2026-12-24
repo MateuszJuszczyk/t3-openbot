@@ -49,6 +49,7 @@ import { isElectron } from "../env";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { cn } from "../lib/utils";
 import { OpenBotAvatar } from "./OpenBotAvatar";
+import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
 import { OpenBotBrowserPanel } from "./OpenBotBrowserPanel";
 import { OpenBotChatView } from "./OpenBotChatView";
 import { OpenBotDashboard } from "./OpenBotDashboard";
@@ -286,7 +287,11 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
                 {agent && (!isUtilityView || search.view === "agent-settings") ? (
                   <OpenBotAvatar agent={agent} size={20} showStatusBadge={false} />
                 ) : channel && !isUtilityView ? (
-                  <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+                  <OpenBotChannelIcon
+                    channel={channel}
+                    size={20}
+                    fallback={<HashIcon className="size-4 shrink-0 text-muted-foreground" />}
+                  />
                 ) : null}
                 <h1 className="min-w-0 truncate">{title}</h1>
               </WorkspaceBreadcrumbItem>

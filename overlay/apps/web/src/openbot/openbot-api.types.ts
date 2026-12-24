@@ -58,6 +58,10 @@ export interface OpenBotChannelSummary {
   readonly activeTasks: number;
   readonly pinned: boolean;
   readonly folderId: string | null;
+  /** The uploaded picture as a data URL. */
+  readonly pictureUrl: string | null;
+  /** The OpenBot icon chosen instead of a picture. */
+  readonly icon: { readonly name: string; readonly color: string } | null;
 }
 
 export interface OpenBotRoutineMeta {

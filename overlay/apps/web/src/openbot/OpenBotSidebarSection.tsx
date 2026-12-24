@@ -36,6 +36,7 @@ import {
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../components/ui/preview-card";
 import { SidebarGroup } from "../components/ui/sidebar";
 import { OpenBotAvatar } from "./OpenBotAvatar";
+import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
 import { useOpenBotBridge, useOpenBotSnapshot } from "./OpenBotProvider";
 import type {
   OpenBotAgentSummary,
@@ -234,9 +235,13 @@ function TileCard({ item }: { readonly item: SidebarItem }) {
       <div className="flex items-center gap-2.5">
         {agent ? (
           <OpenBotAvatar agent={agent} size={32} showStatusBadge={false} />
-        ) : (
-          <Hash className="size-4 shrink-0 text-muted-foreground" />
-        )}
+        ) : item.kind === "channel" ? (
+          <OpenBotChannelIcon
+            channel={item.channel}
+            size={32}
+            fallback={<Hash className="size-4 shrink-0 text-muted-foreground" />}
+          />
+        ) : null}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{itemName(item)}</span>
           {agent?.title ? (
@@ -300,7 +305,11 @@ function OpenBotTile({
           {item.kind === "agent" ? (
             <OpenBotAvatar agent={item.agent} size={28} />
           ) : (
-            <Hash className="size-4 text-sidebar-muted-foreground" />
+            <OpenBotChannelIcon
+              channel={item.channel}
+              size={28}
+              fallback={<Hash className="size-4 text-sidebar-muted-foreground" />}
+            />
           )}
           {unread > 0 ? (
             <span className="absolute top-1 right-1 rounded-full bg-primary px-1.5 text-3xs font-semibold text-primary-foreground tabular-nums">
@@ -468,7 +477,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
     return (
       <OpenBotSidebarRow
         key={`channel:${channel.id}`}
-        icon={<ChannelIcon />}
+        icon={<OpenBotChannelIcon channel={channel} size={38} fallback={<ChannelIcon />} />}
         name={channel.name}
         subtitle={working ? gt`Working…` : stripPreviewMarkdown(channel.preview)}
         updatedAt={channel.updatedAt}
