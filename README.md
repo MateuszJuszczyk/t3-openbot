@@ -44,6 +44,12 @@ Each bot also has its own tabs:
 - **Files.** Everything it made or received.
 - **Browser.** Watch the page it's working on.
 
+And you can just talk to it:
+
+- **Voice mode.** Press the waveform button in a bot's chat and talk. It hears you, does the work and answers out loud. Hold to talk, or leave the microphone open. *Experimental.*
+- **Private by default.** Speech recognition and the voice run on your own computer. No key needed, but the first conversation downloads the models (about 800 MB).
+- **Or pick another voice.** Add your ElevenLabs, xAI or Groq key in **OpenBot settings → Voice**. With those, your speech or the replies go to that service.
+
 And across all of them:
 
 - **You say yes.** When a bot wants to run a command, you get Allow and Decline right in the chat.
@@ -53,7 +59,6 @@ And across all of them:
 - **Email.** Read the server's mail, and reply, sort and send.
 - **Marketplace.** Connect apps like GitHub or Slack, and add ready-made agents and skills.
 - **Server settings.** OpenBot's own pages for providers, personality, members and permissions.
-- **Voice.** Talk to a bot out loud and hear it answer. Pick the voice in Settings.
 - **Threads and channels.** Branch, rename or close a thread, attach any file, or dictate a message.
 
 ![One search across all bots (sample data)](docs/search.png)
@@ -133,7 +138,7 @@ This repo holds only the custom code. `setup.mjs` downloads T3 Code and OpenBot 
 | --- | --- |
 | `overlay/apps/web/src/openbot/` | sidebar, chat, composer and sign-in |
 | `overlay/openbot-embed/` | the connection to OpenBot, built against its source |
-| `overlay/scripts/` | connector and build scripts |
+| `overlay/scripts/` | connector, voice and build scripts |
 | `overlay/docs/t3-openbot/` | [architecture](overlay/docs/t3-openbot/ARCHITECTURE.md) and plan |
 | `refurnish/` | puts the same bots into refurnish |
 | `t3code.patch` | small edits to T3 Code's own files |
