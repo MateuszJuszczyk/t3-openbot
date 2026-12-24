@@ -33,6 +33,22 @@ function patchAccountApiUrl() {
   };
 }
 
+/** Keeps host image URLs when listChannels falls back outside sync so ChannelPictures can fetch them. */
+function keepChannelImages() {
+  return {
+    name: "openbot-keep-channel-images",
+    enforce: "pre",
+    transform(code, id) {
+      if (!id.endsWith("/browser-extension/src/workspace.ts")) return null;
+      const search = "teamChannelsApi(request)";
+      if (!code.includes(search)) {
+        throw new Error(`workspace.ts no longer contains: ${search}`);
+      }
+      return code.replace(search, "teamChannelsApi(request, undefined, true)");
+    },
+  };
+}
+
 /** Lets OpenBot's desktop modules run in this window. */
 function desktopBridge() {
   const analytics = NodePath.join(openbotRoot, "src/renderer/src/analytics.ts");
@@ -216,6 +232,7 @@ export default defineConfig({
   },
   plugins: [
     desktopBridge(),
+    keepChannelImages(),
     lazyLanguageCatalogs(),
     tailwindcss(),
     shadowDomModelPicker(),

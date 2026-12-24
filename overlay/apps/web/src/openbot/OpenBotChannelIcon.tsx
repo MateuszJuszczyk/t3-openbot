@@ -22,7 +22,7 @@ import {
   WorkflowIcon,
   ZapIcon,
 } from "lucide-react";
-import { createElement, type ReactNode } from "react";
+import { createElement, type ReactNode, useState } from "react";
 
 import { cn } from "../lib/utils";
 import type { OpenBotChannelSummary } from "./openbot-api.types";
@@ -62,13 +62,17 @@ export function OpenBotChannelIcon({
   readonly size: number;
   readonly fallback: ReactNode;
 }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const rounding = size < 24 ? "rounded-md" : size < 36 ? "rounded-lg" : "rounded-xl";
-  if (channel.pictureUrl) {
+  const pictureUrl =
+    channel.pictureUrl && channel.pictureUrl !== failedUrl ? channel.pictureUrl : null;
+  if (pictureUrl) {
     return (
       <img
-        src={channel.pictureUrl}
+        src={pictureUrl}
         alt=""
         draggable={false}
+        onError={() => setFailedUrl(pictureUrl)}
         className={cn("shrink-0 object-cover", rounding)}
         style={{ width: size, height: size }}
       />
@@ -84,7 +88,7 @@ export function OpenBotChannelIcon({
       style={{
         width: size,
         height: size,
-        color,
+        color: `color-mix(in oklab, ${color} 78%, var(--foreground))`,
         backgroundColor: `color-mix(in oklab, ${color} 26%, transparent)`,
       }}
     >

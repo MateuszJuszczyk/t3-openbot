@@ -51,6 +51,7 @@ export class ChannelPictures {
     const query = new URLSearchParams({ channelId: channel.id, v: version });
     void this.request("GET", `${CHANNEL_PICTURE_ROUTES.image}?${query}`, decodePicture).then(
       (url) => {
+        if (this.known.get(channel.id) !== picture) return;
         picture.url = url;
         this.loaded();
       },
