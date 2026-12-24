@@ -8,7 +8,7 @@ import type {
   ClientAgentSummary,
   ConversationMessage,
 } from "@openbot/contracts/ipc";
-import { canAdministerServer } from "@openbot/contracts/ipc";
+import { canAdministerServer, isAvatarHue } from "@openbot/contracts/ipc";
 import { runTeamEffect } from "@openbot/team-client";
 import {
   agentTaskControl,
@@ -41,6 +41,7 @@ import { hostProblem } from "@openbot-ext/host-connection-error";
 import { createReconnectLoop } from "@openbot-ext/reconnect-loop";
 import { createWorkspace, isChatMessage, type Workspace } from "@openbot-ext/workspace";
 
+import { ChannelPictures } from "./channel-pictures";
 import { createFeatures, readCapabilities } from "./features";
 import type {
   OpenBotActiveChannel,
@@ -67,6 +68,7 @@ import { VoiceDesktop } from "./voice-desktop";
 
 const DEFAULT_API = "http://127.0.0.1:28425";
 const PROXY_RETRY_MS = 5_000;
+const DEFAULT_CHANNEL_ICON_HUE = 215;
 const EMAIL_START_KEY_LIFE_MS = 10 * 60_000;
 
 type PushedScreen =
@@ -162,6 +164,7 @@ function mapAgents(
 
 function mapChannels(
   channels: ChannelSummary[],
+  pictures: ChannelPictures | null,
   pins: ReadonlySet<string>,
   folderOf: Record<string, string>,
 ): OpenBotChannelSummary[] {
@@ -174,6 +177,16 @@ function mapChannels(
     activeTasks: channel.activeTasks ?? 0,
     pinned: pins.has(channel.id),
     folderId: folderOf[channel.id] ?? null,
+    pictureUrl: pictures?.url(channel) ?? null,
+    icon: channel.icon
+      ? {
+          name: channel.icon.name,
+          color: avatarHeadColor(
+            channel.id,
+            isAvatarHue(channel.icon.hue) ? channel.icon.hue : DEFAULT_CHANNEL_ICON_HUE,
+          ),
+        }
+      : null,
   }));
 }
 
@@ -444,6 +457,8 @@ export class BridgeController implements OpenBotBridge {
     attachment: (file) => this.mapAttachment(file),
   });
 
+  private channelPictures: ChannelPictures | null = null;
+
   /** What OpenBot's voice conversation needs from its desktop app. */
   readonly desktop: VoiceDesktop;
 
@@ -533,7 +548,12 @@ export class BridgeController implements OpenBotBridge {
     const agents = mapAgents(ws?.state.agents ?? [], ws, pinIds, folderOf, (id) =>
       this.activeTurns.has(id) ? "working" : this.failedAgents.has(id) ? "failed" : "idle",
     );
-    const channels = mapChannels(ws?.state.channels ?? [], pinIds, folderOf);
+    const channels = mapChannels(
+      ws?.state.channels ?? [],
+      ws ? this.channelPictures : null,
+      pinIds,
+      folderOf,
+    );
     const totalUnread =
       agents.reduce((sum, a) => sum + a.unreadCount, 0) +
       channels.reduce((sum, c) => sum + c.unreadCount, 0);
@@ -1318,6 +1338,9 @@ export class BridgeController implements OpenBotBridge {
     });
     this.workspace = next;
     this.granted = granted;
+    this.channelPictures = new ChannelPictures(next.request, granted, () => {
+      if (this.workspace === next) this.publish();
+    });
     this.capabilities = {
       ...readCapabilities(granted, canAdministerServer(target.role)),
       channels: next.channelsAvailable(),
@@ -1367,7 +1390,7 @@ export class BridgeController implements OpenBotBridge {
             state.channels
               .map(
                 (c) =>
-                  `${c.id}:${c.name}:${c.unreadCount}:${c.activeTasks}:${c.lastMessage?.at ?? ""}`,
+                  `${c.id}:${c.name}:${c.unreadCount}:${c.activeTasks}:${c.lastMessage?.at ?? ""}:${c.imageUrl ?? ""}:${c.icon?.name ?? ""}:${c.icon?.hue ?? ""}`,
               )
               .join(","),
             chat
