@@ -16,8 +16,32 @@ import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { DASHBOARD_PAGES_ROUTES } from "@openbot/contracts/team-protocol/dashboard-pages-v1";
 import { DASHBOARD_ROUTES } from "@openbot/contracts/team-protocol/dashboard-v1";
 import type { TeamApiRequest } from "@openbot/team-client/team-api-requests";
-import { markdownBlocks } from "@openbot/ui/features/conversation/MarkdownMessageText";
+import { Marked } from "marked";
 import { currentText } from "@openbot/ui/text";
+
+// Lightweight block lexer so the startup bridge does not eagerly import MarkdownMessageText
+// (which pulls in Mermaid, ELK, Cytoscape, and KaTeX).
+const blockLexer = new Marked({ gfm: true, breaks: false });
+
+function markdownBlocks(body: string): {
+  blocks: Array<{ type: string; raw: string; lang?: string; text: string }>;
+  definitions: string[];
+} {
+  const tokens = blockLexer.lexer(body);
+  const blocks = tokens.flatMap((token) => {
+    if (token.type === "space" || token.type === "def") return [];
+    const lang =
+      token.type === "code" && "lang" in token && typeof token.lang === "string"
+        ? token.lang.trim()
+        : undefined;
+    const text = "text" in token && typeof token.text === "string" ? token.text : token.raw;
+    return [{ type: token.type, raw: token.raw.trim(), lang, text }];
+  });
+  const definitions = Object.entries(tokens.links ?? {}).map(([key, link]) =>
+    link.title ? `[${key}]: ${link.href} "${link.title}"` : `[${key}]: ${link.href}`,
+  );
+  return { blocks, definitions };
+}
 
 import type {
   OpenBotDashboardCard,

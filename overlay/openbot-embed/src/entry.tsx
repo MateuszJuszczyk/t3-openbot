@@ -1,7 +1,5 @@
 import { isAvatarHue } from "@openbot/contracts/ipc";
 import { formatLocale, loadLocale, localeDirection, resolveLocale } from "@openbot/i18n";
-import { ChatChart } from "@openbot/charts/chat-chart";
-import "@openbot/charts/charts.css";
 import { parseChatChart } from "@openbot/contracts/chat-chart";
 import { parseChatVisualMessage } from "@openbot/contracts/chat-visual";
 import { AgentAvatar } from "@openbot/ui/features/agents/AgentAvatar";
@@ -16,9 +14,7 @@ import { useStorageArea } from "@openbot-ext/extension-storage";
 
 import { BridgeController, createOpenBotBridge } from "./bridge-controller";
 import { createLocalStorageArea, installChromeShim } from "./chrome-shim";
-import { EmbedApp } from "./EmbedApp";
 import type { SettingsFrame } from "./settings-entry";
-import { VoiceConversation } from "./VoiceConversation";
 import { dashboardPageDocument } from "./dashboard-features";
 import { MAIL_PICTURE_ATTRIBUTE, mailDocument } from "./email-features";
 import type {
@@ -99,22 +95,11 @@ export function mountOpenBotChart(
   applyColorScheme(host, options.colorScheme);
   let disposeRender: (() => void) | null = null;
   let disposed = false;
-  void readChartStyles().then((styles) => {
+  void Promise.all([readChartStyles(), import("./lazy-chart")]).then(([styles, mod]) => {
     if (disposed) return;
     shadowRoot.adoptedStyleSheets = [styles];
     outer.style.cssText = "display: block; width: 100%; height: auto; background: transparent;";
-    disposeRender = render(
-      () => (
-        <TextProvider locale={locale} formatLocale={formatLocale("system", navigator.language)}>
-          <ChatChart
-            spec={spec}
-            title={options.title}
-            fit={{ height: options.height, legend: options.legend, narrow: options.narrow }}
-          />
-        </TextProvider>
-      ),
-      host,
-    );
+    disposeRender = mod.renderOpenBotChart(host, locale, spec, options);
   });
   return {
     dispose() {
@@ -248,27 +233,29 @@ export function mountOpenBotVoice(
   const layers = globalThis as { __t3OpenBotLayer?: HTMLElement | undefined };
   let disposeRender: (() => void) | null = null;
   let disposed = false;
-  void readChartStyles().then((styles) => {
-    if (disposed) return;
-    shadowRoot.adoptedStyleSheets = [styles];
-    host.style.cssText =
-      "position: static; display: block; height: 0; overflow: visible; --left-header-height: 1px; --window-solid-frame: var(--background);";
-    layers.__t3OpenBotLayer = layer;
-    disposeRender = render(
-      () => (
-        <TextProvider locale={locale} formatLocale={formatLocale("system", navigator.language)}>
-          <VoiceConversation
-            controller={options.bridge as BridgeController}
-            agentId={options.agentId}
-            onOpenSettings={options.onOpenSettings}
-            onEnd={options.onEnd}
-          />
-          <Toaster />
-        </TextProvider>
-      ),
-      host,
-    );
-  });
+  void Promise.all([readChartStyles(), import("./VoiceConversation")]).then(
+    ([styles, { VoiceConversation }]) => {
+      if (disposed) return;
+      shadowRoot.adoptedStyleSheets = [styles];
+      host.style.cssText =
+        "position: static; display: block; height: 0; overflow: visible; --left-header-height: 1px; --window-solid-frame: var(--background);";
+      layers.__t3OpenBotLayer = layer;
+      disposeRender = render(
+        () => (
+          <TextProvider locale={locale} formatLocale={formatLocale("system", navigator.language)}>
+            <VoiceConversation
+              controller={options.bridge as BridgeController}
+              agentId={options.agentId}
+              onOpenSettings={options.onOpenSettings}
+              onEnd={options.onEnd}
+            />
+            <Toaster />
+          </TextProvider>
+        ),
+        host,
+      );
+    },
+  );
   return {
     setColorScheme: (scheme) => applyColorScheme(host, scheme),
     dispose() {
@@ -371,21 +358,27 @@ export function mountOpenBotView(
   mountPoint.id = "openbot-embed-root";
   host.appendChild(mountPoint);
 
-  const disposeRender = render(
-    () => (
-      <TextProvider locale={locale} formatLocale={formatLocale("system", navigator.language)}>
-        <EmbedApp controller={controller} />
-      </TextProvider>
-    ),
-    mountPoint,
-  );
+  let disposeRender: (() => void) | null = null;
+  let disposed = false;
+  void import("./EmbedApp").then(({ EmbedApp }) => {
+    if (disposed) return;
+    disposeRender = render(
+      () => (
+        <TextProvider locale={locale} formatLocale={formatLocale("system", navigator.language)}>
+          <EmbedApp controller={controller} />
+        </TextProvider>
+      ),
+      mountPoint,
+    );
+  });
 
   return {
     setColorScheme(scheme) {
       applyColorScheme(host, scheme);
     },
     dispose() {
-      disposeRender();
+      disposed = true;
+      disposeRender?.();
       host.remove();
       styleEl.remove();
       fallbackLink?.remove();

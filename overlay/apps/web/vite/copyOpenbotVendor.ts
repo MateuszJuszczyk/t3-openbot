@@ -46,9 +46,15 @@ export function copyOpenbotVendorPlugin(): Plugin {
           NodeFS.copyFileSync(from, dest);
         }
       }
-      const icons = NodePath.join(sourceDir, "icons");
-      if (NodeFS.existsSync(icons)) {
-        NodeFS.cpSync(icons, NodePath.join(outDir, "icons"), { recursive: true });
+      for (const dirName of ["icons", "chunks", "assets"]) {
+        const srcSubdir = NodePath.join(sourceDir, dirName);
+        const destSubdir = NodePath.join(outDir, dirName);
+        if (NodeFS.existsSync(destSubdir)) {
+          NodeFS.rmSync(destSubdir, { recursive: true, force: true });
+        }
+        if (NodeFS.existsSync(srcSubdir)) {
+          NodeFS.cpSync(srcSubdir, destSubdir, { recursive: true });
+        }
       }
     },
   };
