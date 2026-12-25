@@ -146,6 +146,12 @@ This repo holds only the custom code. `setup.mjs` downloads T3 Code and OpenBot 
 
 **Want to change something?** Edit and commit in the `t3code` checkout, then copy the result back here with `node export.mjs t3code`. Issues and pull requests are welcome.
 
+## Voice and your ChatGPT plan
+
+By default, speech recognition and the voice run on your own computer. **Codex live voice** in the voice settings is the one voice mode that uses your ChatGPT plan. It's off by default and goes through the official Codex app-server.
+
+OpenAI [allows this sign-in](https://learn.chatgpt.com/docs/app-server) in local and open-source apps, but not in commercial or hosted services. Its main docs don't cover the voice part, so it may change. Turn it on at your own discretion, and only with your own account.
+
 ## Credits
 
 Built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT) and [OpenBot](https://github.com/openbot-hub/openbot) (PolyForm Noncommercial). Works with [refurnish](https://github.com/maria-rcks/refurnish) (MIT). This is a community project, not an official part of either.
