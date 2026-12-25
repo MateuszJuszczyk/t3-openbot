@@ -326,7 +326,10 @@ export function mountOpenBotSettings(
   styles.href = new URL("./openbot-settings.css", import.meta.url).href;
   const script = page.createElement("script");
   script.type = "module";
-  script.src = new URL("./openbot-settings.mjs", import.meta.url).href;
+  // The same build version as this file; see loadOpenBotEmbed.ts.
+  const address = new URL("./openbot-settings.mjs", import.meta.url);
+  address.search = new URL(import.meta.url).search;
+  script.src = address.href;
   script.addEventListener("error", () => options.onFailed("The settings could not be loaded."));
   page.head.append(charset, styles, script);
   return {
