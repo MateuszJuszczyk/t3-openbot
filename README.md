@@ -70,7 +70,7 @@ You see the screens your OpenBot server and role allow. Passwords and building w
 
 ## Install
 
-You need [T3 Code Desktop](https://t3.codes), [OpenBot](https://github.com/openbot-hub/openbot), macOS or Linux (with systemd), and git, Node, pnpm and bun.
+You need [T3 Code Desktop](https://t3.codes), [OpenBot](https://github.com/openbot-hub/openbot), macOS, Linux (with systemd) or Windows, and git, Node, pnpm and bun.
 
 **1. Get it and build it**
 
@@ -80,7 +80,7 @@ cd t3-openbot
 node setup.mjs
 ```
 
-**2. Start the connector.** It's a small local service that links T3 Code to OpenBot. It also starts at every login.
+**2. Start the connector.** It's a small local service that links T3 Code to OpenBot. It also starts at every login, and again if it stops. On Windows it runs as a scheduled task, with no window and no admin rights, and comes back within a minute.
 
 ```sh
 node t3code/scripts/install-openbot-proxy-agent.mjs
@@ -116,7 +116,7 @@ Your refurnish folder stays as it was. After you update refurnish or this repo, 
 
 **Update:** pull this repo, delete the old `t3code` folder and run `node setup.mjs` again. Then run `node t3code/scripts/install-openbot-proxy-agent.mjs` to restart the connector, and choose **View → Reload** in T3 Code.
 
-**Go back to stock T3 Code:** switch the frontend back from the **View** menu. To remove the connector too:
+**Go back to stock T3 Code:** switch the frontend back from the **View** menu. To stop and remove the connector too, on any system:
 
 ```sh
 node t3code/scripts/install-openbot-proxy-agent.mjs --uninstall
