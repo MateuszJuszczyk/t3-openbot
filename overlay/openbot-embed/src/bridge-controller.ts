@@ -19,7 +19,7 @@ import {
 } from "@openbot/team-client/team-api-requests";
 import type { RemoteTeamHost } from "@openbot/team-client/remote-directory";
 import type { RemoteTeamEvent } from "@openbot/team-client/remote-peer";
-import { createEffect, createRoot } from "solid-js";
+import { createEffect, createRoot, snapshot } from "solid-js";
 import {
   endSession,
   readAccount,
@@ -496,7 +496,8 @@ export class BridgeController implements OpenBotBridge {
       host,
       session,
       granted: [...this.granted],
-      agents: () => workspace.state.agents.map((agent) => ({ ...agent })),
+      // The settings frame clones these, which fails on the store's live objects.
+      agents: () => structuredClone(snapshot(workspace.state.agents)),
       request: (method: string, path: string, body?: unknown, upload?: unknown) =>
         // Data from the settings frame has that frame's types; this window's checks need its own.
         workspace.request(
