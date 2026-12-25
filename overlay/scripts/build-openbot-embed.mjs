@@ -56,10 +56,12 @@ const outputs = [
   "openbot-embed.css",
   "openbot-settings.mjs",
   "openbot-settings.css",
+  "chunks",
+  "assets",
 ];
 for (const name of outputs) {
   const file = NodePath.join(vendorDir, name);
-  if (NodeFS.existsSync(file)) NodeFS.rmSync(file);
+  if (NodeFS.existsSync(file)) NodeFS.rmSync(file, { recursive: true, force: true });
 }
 
 run(

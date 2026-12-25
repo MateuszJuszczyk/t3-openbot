@@ -37,7 +37,8 @@ useStorageArea(createLocalStorageArea());
 const locale = resolveLocale("system", navigator.language);
 document.documentElement.lang = locale;
 document.documentElement.dir = localeDirection(locale);
-void loadLocale(locale).catch(() => undefined);
+// The language is a file of its own, and text drawn before it arrives would stay English.
+await loadLocale(locale).catch(() => undefined);
 syncIconAnimations();
 
 export { createOpenBotBridge, dashboardPageDocument, MAIL_PICTURE_ATTRIBUTE, mailDocument };

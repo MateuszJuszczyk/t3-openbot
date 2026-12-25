@@ -157,7 +157,7 @@ function shadowDomCssAssets() {
           fileName.endsWith(".css") &&
           typeof asset.source === "string"
         ) {
-          emittedCss = asset.source;
+          emittedCss += `${asset.source}\n`;
           delete bundle[fileName];
         }
       }
@@ -195,6 +195,7 @@ const settings = process.env.OPENBOT_EMBED_PART === "settings";
 
 export default defineConfig({
   root: extRoot,
+  base: "./",
   cacheDir: NodePath.join(openbotRoot, "node_modules/.vite-t3-openbot-embed"),
   resolve: {
     alias: {
@@ -218,15 +219,23 @@ export default defineConfig({
     emptyOutDir: false,
     minify: true,
     cssCodeSplit: false,
-    lib: {
-      entry: NodePath.join(extSrc, `t3-openbot-embed/${settings ? "settings-entry" : "entry"}.tsx`),
-      formats: ["es"],
-      fileName: () => (settings ? "openbot-settings.mjs" : "openbot-embed.mjs"),
-    },
+    // Only the avatar pictures become files. The styles are put into a shadow root as text, where a
+    // relative address would point at the page instead of this folder, so what they use stays inline.
+    assetsInlineLimit: (file) => !file.includes("/@norbert_bodziony/bloub/"),
     rollupOptions: {
+      input: NodePath.join(extSrc, `t3-openbot-embed/${settings ? "settings-entry" : "entry"}.tsx`),
+      preserveEntrySignatures: "exports-only",
       output: {
-        assetFileNames: settings ? "openbot-settings[extname]" : "openbot-embed[extname]",
-        inlineDynamicImports: true,
+        format: "es",
+        entryFileNames: settings ? "openbot-settings.mjs" : "openbot-embed.mjs",
+        chunkFileNames: settings ? "chunks/s-[name]-[hash].mjs" : "chunks/[name]-[hash].mjs",
+        assetFileNames: (assetInfo) => {
+          const name = assetInfo.names?.[0] ?? assetInfo.name ?? "";
+          if (name.endsWith(".css")) {
+            return settings ? "openbot-settings.css" : "openbot-embed.css";
+          }
+          return "assets/[name]-[hash][extname]";
+        },
       },
     },
   },
