@@ -1,0 +1,6 @@
+/* The frame stands where T3 Code's own page would, so what is around it shows through. */
+html, body { height: auto; background: transparent; overflow: visible; }
+html[data-place="page"], html[data-place="page"] body, html[data-place="page"] #root { height: 100%; overflow: hidden; background: var(--background); }
+
+/* The card for a tile opens inside the narrow frame above the threads. */
+html[data-place="tiles"] [data-slot="preview-card-popup"] { width: calc(100vw - 16px); max-width: 16rem; }

@@ -112,6 +112,10 @@ Your refurnish folder stays as it was. After you update refurnish or this repo, 
 > [!NOTE]
 > refurnish publishes only its finished build, so the script finds the right places in that code by itself. If a new version changed too much, it stops and changes nothing. Tested with refurnish `20261223-e80da03fdf`. Report problems with the bots here, not to refurnish.
 
+## Or as a mod
+
+If you use T3 Code with [t3-forge](https://github.com/tolgaerdonmez/t3-forge), you can add this frontend to it as a mod, beside your other mods. [mods/openbot](mods/openbot/README.md) says how to build it and what it can't do yet.
+
 ## Update or go back
 
 **Update:** pull this repo, delete the old `t3code` folder and run `node setup.mjs` again. Then run `node t3code/scripts/install-openbot-proxy-agent.mjs` to restart the connector, and choose **View → Reload** in T3 Code.
