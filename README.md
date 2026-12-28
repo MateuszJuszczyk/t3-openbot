@@ -56,6 +56,7 @@ And across all of them:
 - **One search for every bot.** Plus pinned messages.
 - **Up next.** Upcoming routines and running workflows in one place. You can approve, pause or stop a workflow there.
 - **Dashboards.** The pages and cards your bots build, with live charts.
+- **Sidebar shortcuts.** Open the sidebar settings next to OpenBot and drag a dashboard or a thread from the active chat onto the OpenBot sidebar. Click a shortcut to open it or hover and click × to unpin it. Shortcuts are saved locally for each server.
 - **Email.** Read the server's mail, and reply, sort and send.
 - **Marketplace.** Connect apps like GitHub or Slack, and add ready-made agents and skills.
 - **Server settings.** OpenBot's own pages for providers, personality, members and permissions.

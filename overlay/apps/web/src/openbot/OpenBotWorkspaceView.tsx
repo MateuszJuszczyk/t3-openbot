@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-unreasoned-state-sync -- OpenBot runs in an external Solid store; this view bridges URL search params and optional Shadow DOM settings screens. */
 /* oxlint-disable react/exhaustive-effect-dependencies -- embed mounts once per bridge/mode; theme is updated via setColorScheme */
+import { shortcutDrag } from "./sidebarShortcuts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
@@ -550,6 +551,10 @@ function ThreadMenu({
   const gt = useGT();
   const [renaming, setRenaming] = useState(false);
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const host = useOpenBotSnapshot().activeHostId;
+  const threadDrag = (id: string, title: string) =>
+    shortcutDrag(host, { id, title, agentId: chat.agentId });
   const threads = chat.threads ?? [];
   const current = threads.find((thread) => thread.id === chat.taskId);
   const open = (taskId: string | null) => {
@@ -589,7 +594,7 @@ function ThreadMenu({
       : (current?.title ?? gt`Thread`);
   return (
     <>
-      <Menu>
+      <Menu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
         <MenuTrigger
           render={
             <button
@@ -598,7 +603,23 @@ function ThreadMenu({
             />
           }
         >
-          <span className="min-w-0 truncate">{label}</span>
+          <span
+            {...(current ? threadDrag(current.id, label) : {})}
+            // Base UI opens on mouse down, before a native drag can start.
+            onMouseDown={current ? (event) => event.stopPropagation() : undefined}
+            onClick={
+              current
+                ? (event) => {
+                    event.stopPropagation();
+                    setMenuOpen((value) => !value);
+                  }
+                : undefined
+            }
+            aria-description={current ? gt`Drag to the OpenBot sidebar` : undefined}
+            className={cn("min-w-0 truncate", current && "cursor-grab")}
+          >
+            {label}
+          </span>
           <ChevronDownIcon className="size-3.5 shrink-0" />
         </MenuTrigger>
         <MenuPopup align="start" className="w-72">
@@ -615,7 +636,15 @@ function ThreadMenu({
             <MenuGroup>
               <MenuGroupLabel>{gt`Threads`}</MenuGroupLabel>
               {threads.slice(0, MAX_MENU_THREADS).map((thread) => (
-                <MenuItem key={thread.id} onClick={() => open(thread.id)}>
+                <MenuItem
+                  {...threadDrag(thread.id, thread.title)}
+                  onDragEnd={() => {
+                    threadDrag(thread.id, thread.title).onDragEnd();
+                    setMenuOpen(false);
+                  }}
+                  key={thread.id}
+                  onClick={() => open(thread.id)}
+                >
                   <span className="min-w-0 flex-1 truncate">{thread.title}</span>
                   {thread.working ? <Spinner size="sm" aria-label={gt`Working`} /> : null}
                   {thread.id === chat.taskId ? <CheckIcon /> : null}

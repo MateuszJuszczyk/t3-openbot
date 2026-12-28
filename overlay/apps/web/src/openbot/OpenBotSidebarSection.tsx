@@ -1,7 +1,18 @@
+import { useOpenBotData } from "./useOpenBotData";
+import {
+  shortcutDrag,
+  Shortcuts,
+  emptyShortcuts,
+  shortcutKey,
+  draggedShortcut,
+} from "./sidebarShortcuts";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import {
+  GripVerticalIcon,
   BotIcon,
+  MessageSquareIcon,
+  XIcon,
   CalendarClockIcon,
   LayoutDashboardIcon,
   MailIcon,
@@ -13,7 +24,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -345,6 +356,21 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const snapshot = useOpenBotSnapshot();
   const bridge = useOpenBotBridge();
   const navigate = useNavigate();
+  const header = useRef<HTMLDivElement>(null);
+  const host = snapshot.activeHostId;
+  const [shortcuts, setShortcuts] = useLocalStorage(
+    `t3-openbot:shortcuts:${host}`,
+    emptyShortcuts,
+    Shortcuts,
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pages = useOpenBotData(
+    menuOpen && snapshot.capabilities?.dashboardPages && bridge ? host : null,
+    snapshot.changes.dashboard,
+    async () => bridge?.features.listDashboardPages() ?? [],
+  );
+  const chat = snapshot.activeChat;
+  const [over, setOver] = useState(false);
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [collapsedFolders, setCollapsedFolders] =
     useState<ReadonlySet<string>>(readCollapsedFolders);
@@ -492,8 +518,41 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const dotClass = statusDotClass(snapshot.status);
 
   return (
-    <SidebarGroup role="presentation">
-      <div className="flex h-8 items-center gap-1 px-2 text-xs font-medium text-sidebar-muted-foreground">
+    <SidebarGroup
+      role="presentation"
+      onDragOver={(event) => {
+        if (!draggedShortcut(host, event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!(
+          event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)
+        ))
+          setOver(false);
+      }}
+      onDrop={(event) => {
+        setOver(false);
+        const item = draggedShortcut(host, event.dataTransfer);
+        if (!item) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(false);
+        setShortcuts([
+          item,
+          ...shortcuts.filter((entry) => shortcutKey(entry) !== shortcutKey(item)),
+        ]);
+        if (collapsed) toggleCollapsed();
+      }}
+    >
+      {over ? (
+        <div className="pointer-events-none absolute inset-0 rounded-lg ring-1 ring-inset ring-primary" />
+      ) : null}
+      <div
+        ref={header}
+        className="flex h-8 items-center gap-1 px-2 text-xs font-medium text-sidebar-muted-foreground"
+      >
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
@@ -524,7 +583,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
           />
         </button>
         {snapshot.status === "ready" && everyItem.length > 0 ? (
-          <Menu>
+          <Menu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
             <MenuTrigger
               render={
                 <Button
@@ -537,12 +596,48 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
             >
               <SlidersHorizontal className="size-3.5" />
             </MenuTrigger>
-            <MenuPopup align="end" className="w-56">
+            <MenuPopup side="right" anchor={header} sideOffset={10} align="start" className="w-56">
               {snapshot.capabilities?.dashboard ? (
                 <MenuItem onClick={() => goOpenBot({ view: "dashboard" })}>
                   <LayoutDashboardIcon />
                   <T>Dashboard</T>
                 </MenuItem>
+              ) : null}
+              {pages.data?.map((page) => (
+                <MenuItem
+                  key={page.id}
+                  className="cursor-grab"
+                  {...shortcutDrag(host, { id: page.id, title: page.title, agentId: null })}
+                  onClick={() => goOpenBot({ view: "dashboard", id: page.id })}
+                >
+                  <GripVerticalIcon />
+                  <span className="truncate">{page.title}</span>
+                </MenuItem>
+              ))}
+              {chat && chat.threads?.length ? (
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    <T>Threads</T>
+                  </MenuGroupLabel>
+                  {chat.threads.map((thread) => (
+                    <MenuItem
+                      key={thread.id}
+                      className="cursor-grab"
+                      {...shortcutDrag(host, {
+                        id: thread.id,
+                        title: thread.title,
+                        agentId: chat.agentId,
+                      })}
+                      onClick={() => {
+                        bridge?.openAgent(chat.agentId, thread.id);
+                        goOpenBot({ kind: "agent", id: chat.agentId, task: thread.id });
+                      }}
+                    >
+                      <GripVerticalIcon />
+                      <span className="truncate">{thread.title}</span>
+                    </MenuItem>
+                  ))}
+                </MenuGroup>
               ) : null}
               {snapshot.capabilities?.email ? (
                 <MenuItem onClick={() => goOpenBot({ view: "email" })}>
@@ -640,7 +735,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
             >
               <Plus className="size-3.5" />
             </MenuTrigger>
-            <MenuPopup align="end">
+            <MenuPopup side="right" anchor={header} sideOffset={10} align="start">
               <MenuItem onClick={() => goOpenBot({ view: "new-agent" })}>
                 <BotIcon />
                 <T>New agent</T>
@@ -656,6 +751,53 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
         ) : null}
       </div>
 
+      {!collapsed && snapshot.status === "ready" && host
+        ? shortcuts.map((item) => {
+            const agentId = item.agentId;
+            const Icon = agentId ? MessageSquareIcon : LayoutDashboardIcon;
+            const active = agentId
+              ? activeAgentId === agentId && search.task === item.id
+              : isOpenBotRoute && search.view === "dashboard" && search.id === item.id;
+            return (
+              <div
+                key={shortcutKey(item)}
+                className={cn(
+                  "group/shortcut mx-1 flex items-center rounded-md hover:bg-sidebar-row-hover",
+                  active && "bg-accent",
+                )}
+              >
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-sm"
+                  onClick={() => {
+                    if (agentId) {
+                      bridge?.openAgent(agentId, item.id);
+                      goOpenBot({ kind: "agent", id: agentId, task: item.id });
+                    } else goOpenBot({ view: "dashboard", id: item.id });
+                  }}
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="truncate">{item.title}</span>
+                </button>
+                <div className="opacity-0 group-hover/shortcut:opacity-100 focus-within:opacity-100">
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Unpin ${{ title: item.title }}`}
+                    onClick={() =>
+                      setShortcuts(
+                        shortcuts.filter((entry) => shortcutKey(entry) !== shortcutKey(item)),
+                      )
+                    }
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+              </div>
+            );
+          })
+        : null}
       {!collapsed ? (
         <div className="mt-0.5 flex flex-col gap-1.5 px-1">
           {snapshot.status === "failed" || snapshot.status === "proxy_offline" ? (

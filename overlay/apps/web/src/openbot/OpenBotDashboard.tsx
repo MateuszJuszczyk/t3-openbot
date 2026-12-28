@@ -1,3 +1,4 @@
+import { shortcutDrag } from "./sidebarShortcuts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import {
@@ -103,6 +104,10 @@ export function OpenBotDashboard({
       {list.length > 0 ? (
         <OpenBotPills
           label={gt`Dashboards`}
+          dragProps={(id, title) => ({
+            ...shortcutDrag(snapshot.activeHostId, { id, title, agentId: null }),
+            "aria-description": gt`Drag to the OpenBot sidebar`,
+          })}
           current={page?.id ?? CARDS}
           items={[
             ...(cards.data?.length === 0 ? [] : [{ id: CARDS, label: gt`Cards` }]),
@@ -491,7 +496,13 @@ function DashboardPage({
     <>
       <div className="flex items-start gap-3 px-1">
         <div className="min-w-0 flex-1">
-          <h2 className="truncate text-lg font-semibold text-foreground">{title}</h2>
+          <h2
+            {...shortcutDrag(snapshot.activeHostId, { id: page.id, title, agentId: null })}
+            aria-description={gt`Drag to the OpenBot sidebar`}
+            className="cursor-grab truncate text-lg font-semibold text-foreground"
+          >
+            {title}
+          </h2>
           <p className="text-xs text-muted-foreground tabular-nums">
             {[
               gt`${{ name }} · Updated ${{ time }}`,

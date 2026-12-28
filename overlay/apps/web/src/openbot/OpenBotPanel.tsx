@@ -43,11 +43,13 @@ export function OpenBotPills<Id extends string>({
   label,
   items,
   current,
+  dragProps,
   onSelect,
 }: {
   readonly label: string;
   readonly items: readonly { readonly id: Id; readonly label: string }[];
   readonly current: Id;
+  readonly dragProps?: (id: Id, label: string) => React.HTMLAttributes<HTMLButtonElement>;
   readonly onSelect: (id: Id) => void;
 }) {
   return (
@@ -58,6 +60,7 @@ export function OpenBotPills<Id extends string>({
       {items.map((item) => (
         <button
           key={item.id}
+          {...dragProps?.(item.id, item.label)}
           type="button"
           aria-current={item.id === current ? "page" : undefined}
           onClick={() => onSelect(item.id)}
