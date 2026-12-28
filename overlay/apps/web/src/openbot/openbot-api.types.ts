@@ -104,6 +104,13 @@ export interface OpenBotThreadSummary {
   readonly working: boolean;
 }
 
+/** One bot's open threads, loaded when its row is expanded. */
+export interface OpenBotAgentThreads {
+  readonly status: "loading" | "reloading" | "ready" | "failed";
+  readonly threads: readonly OpenBotThreadSummary[];
+  readonly error: string | null;
+}
+
 export interface OpenBotChatMessage {
   readonly id: string;
   readonly author: "user" | "assistant" | "agent" | "system";
@@ -752,6 +759,8 @@ export interface OpenBotSnapshot {
   readonly status: OpenBotConnectionStatus;
   readonly error: string | null;
   readonly offline: boolean;
+  /** True only while the host connection is online. */
+  readonly online: boolean;
   readonly userEmail: string | null;
   readonly login: OpenBotLoginState;
   readonly hosts: readonly OpenBotHostSummary[];
@@ -763,6 +772,10 @@ export interface OpenBotSnapshot {
   readonly models: readonly OpenBotModelOption[];
   readonly activeChat: OpenBotActiveChat | null;
   readonly activeChannel: OpenBotActiveChannel | null;
+  /** Whether the server lists each bot's threads. */
+  readonly threadsSupported: boolean;
+  /** Threads requested by the sidebar, by bot id. */
+  readonly agentThreads: Readonly<Record<string, OpenBotAgentThreads>>;
   readonly pendingPrompts: readonly OpenBotPendingPrompt[];
   readonly pendingApprovals: readonly OpenBotPendingApproval[];
   readonly pendingTakeovers: readonly OpenBotPendingTakeover[];
@@ -793,6 +806,8 @@ export interface OpenBotBridge {
   resetSignIn(): Promise<void>;
   selectHost(hostId: string): Promise<void>;
   openAgent(agentId: string, taskId?: string | null): void;
+  /** Loads one bot's open threads for the sidebar without opening its chat. */
+  loadAgentThreads(agentId: string): Promise<void>;
   openChannel(channelId: string): void;
   openAgentSettings(agentId: string): void;
   openNewAgent(): void;

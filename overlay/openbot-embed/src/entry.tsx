@@ -47,6 +47,7 @@ export type {
   OpenBotActiveChat,
   OpenBotActiveView,
   OpenBotAgentSummary,
+  OpenBotAgentThreads,
   OpenBotAvatarMountOptions,
   OpenBotBridge,
   OpenBotChannelSummary,
