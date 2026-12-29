@@ -79,10 +79,13 @@ describe("answering an agent", () => {
     expect(result.text).toContain("Done.");
     expect(result.text).toContain("a.png");
     expect(result.text).toContain("task-1");
+    expect(result.text).toContain("[Ops in OpenBot](openbot-thread://v1/a1/task-1)");
   });
   it("hands back a task id when the bot takes longer", async () => {
     const { call } = fake([{ ...IDLE, busy: true }]);
-    expect((await call("ask_bot", { bot: "Ops", task: "Long" })).text).toContain("wait_for_bot");
+    const { text } = await call("ask_bot", { bot: "Ops", task: "Long" });
+    expect(text).toContain("wait_for_bot");
+    expect(text).toContain("openbot-thread://v1/a1/task-1");
   });
   it("says when the bot waits for the user", async () => {
     const { call } = fake([{ ...IDLE, busy: true }], {

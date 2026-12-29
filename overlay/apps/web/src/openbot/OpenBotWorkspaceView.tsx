@@ -50,6 +50,7 @@ import { isElectron } from "../env";
 import { useRenderedAppearance } from "../hooks/useTheme";
 import { cn } from "../lib/utils";
 import { OpenBotAvatar } from "./OpenBotAvatar";
+import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
 import { OpenBotBrowserPanel } from "./OpenBotBrowserPanel";
 import { OpenBotChatView } from "./OpenBotChatView";
 import { OpenBotDashboard } from "./OpenBotDashboard";
@@ -169,8 +170,7 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     conversationOpen &&
     status !== "signed_out" &&
     !isLiveReady;
-  const showSignIn =
-    status === "signed_out" || (status === "proxy_offline" && !hasOfflinePreview);
+  const showSignIn = status === "signed_out" || (status === "proxy_offline" && !hasOfflinePreview);
   const owner: OpenBotOwner | null =
     !isUtilityView && !appView && status === "ready" && (agent ?? channel) && search.id
       ? { kind: mode, id: search.id }
@@ -344,7 +344,11 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
                 {agent && (!isUtilityView || search.view === "agent-settings") ? (
                   <OpenBotAvatar agent={agent} size={20} showStatusBadge={false} />
                 ) : channel && !isUtilityView ? (
-                  <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+                  <OpenBotChannelIcon
+                    channel={channel}
+                    size={20}
+                    fallback={<HashIcon className="size-4 shrink-0 text-muted-foreground" />}
+                  />
                 ) : null}
                 <h1 className="min-w-0 truncate">{title}</h1>
               </WorkspaceBreadcrumbItem>
@@ -644,7 +648,7 @@ function ConnectionBadge({
           type="button"
           onClick={() => void bridge.retry()}
           aria-label={gt`Retry connection`}
-          className="inline-flex cursor-pointer items-center rounded-sm text-foreground/80 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex cursor-pointer items-center rounded-sm text-foreground/80 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <RefreshCwIcon className="size-3" />
         </button>
@@ -664,14 +668,14 @@ function ConnectionBanner({
   const isError = snapshot.status === "failed" || snapshot.status === "proxy_offline";
   const message =
     snapshot.status === "proxy_offline"
-      ? gt`OpenBot connector is offline — showing cached messages.`
+      ? gt`OpenBot connector is offline. Showing saved messages.`
       : snapshot.status === "failed"
         ? snapshot.error
-          ? gt`Offline (${{ error: snapshot.error }}) — showing cached messages.`
-          : gt`Could not connect to OpenBot — showing cached messages.`
+          ? gt`Offline (${{ error: snapshot.error }}). Showing saved messages.`
+          : gt`Could not connect to OpenBot. Showing saved messages.`
         : snapshot.activeHostName
-          ? gt`Reconnecting to ${{ name: snapshot.activeHostName }} — showing cached messages…`
-          : gt`Connecting to OpenBot — showing cached messages…`;
+          ? gt`Reconnecting to ${{ name: snapshot.activeHostName }}. Showing saved messages.`
+          : gt`Connecting to OpenBot. Showing saved messages.`;
   return (
     <div
       role={isError ? "alert" : "status"}

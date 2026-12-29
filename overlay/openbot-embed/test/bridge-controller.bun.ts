@@ -1,3 +1,5 @@
+// Runs under bun with a simulated browser (happy-dom) and the aliases of openbot-embed/tsconfig.json.
+// The other tests here use Vitest, which cannot load OpenBot's own code.
 import { describe, expect, it } from "bun:test";
 import { useStorageArea } from "@openbot-ext/extension-storage";
 import { BridgeController } from "../src/bridge-controller";
@@ -102,7 +104,12 @@ async function createConnectedController(options?: { readonly rttMs?: number }) 
     offline: false,
   };
   controller.attempt = 1;
-  await controller.showWorkspace(fakeConnection, host, ["conversation-pagination", "agent-tasks"], 1);
+  await controller.showWorkspace(
+    fakeConnection,
+    host,
+    ["conversation-pagination", "agent-tasks"],
+    1,
+  );
   await new Promise((r) => setTimeout(r, 10));
 
   return { controller, host, readReceiptsByAgent, conversationGetsByAgent };

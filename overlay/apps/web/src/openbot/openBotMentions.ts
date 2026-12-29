@@ -21,13 +21,13 @@ export interface OpenBotMention {
 }
 
 interface OpenBotMentions {
-  /** The machine whose threads can reach the bots; null while that is off. */
-  readonly environmentId: EnvironmentId | null;
+  /** The machines whose threads can reach bots; empty while OpenBot is not connected. */
+  readonly environmentIds: readonly EnvironmentId[];
   readonly bots: readonly OpenBotMention[];
 }
 
 export const openBotMentionsAtom = Atom.make<OpenBotMentions>({
-  environmentId: null,
+  environmentIds: [],
   bots: [],
 }).pipe(Atom.keepAlive, Atom.withLabel("openbot-mentions"));
 
@@ -79,7 +79,7 @@ export function withOpenBotMentions(
   environmentId: EnvironmentId,
   query: string,
 ): ComposerCommandItem[] {
-  if (mentions.environmentId !== environmentId) return items;
+  if (!mentions.environmentIds.includes(environmentId)) return items;
   const words = query.toLowerCase().normalize("NFC").split(/\s+/).filter(Boolean);
   const bots = mentions.bots
     .filter(({ agent }) => {

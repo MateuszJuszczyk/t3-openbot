@@ -9,6 +9,7 @@ import { Switch } from "../components/ui/switch";
 import { useClientSettings } from "../hooks/useSettings";
 import { formatDayAwareTimestamp, formatUpcomingTimestamp } from "../timestampFormat";
 import { OpenBotAvatar } from "./OpenBotAvatar";
+import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
 import {
   OpenBotLoaded,
   OpenBotPage,
@@ -104,7 +105,15 @@ function Upcoming({
                     <OpenBotAvatar agent={agent} size={28} showStatusBadge={false} />
                   ) : (
                     <span className="flex size-7 shrink-0 items-center justify-center text-muted-foreground">
-                      <HashIcon className="size-4" />
+                      {channel ? (
+                        <OpenBotChannelIcon
+                          channel={channel}
+                          size={28}
+                          fallback={<HashIcon className="size-4" />}
+                        />
+                      ) : (
+                        <HashIcon className="size-4" />
+                      )}
                     </span>
                   )}
                   <span className="min-w-0 flex-1">

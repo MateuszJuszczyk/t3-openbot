@@ -154,6 +154,80 @@ WantedBy=default.target
   }
   console.log(`Started ${label}; it starts again at every login.`);
   console.log(`Logs: ${logPath}`);
+} else if (platform === "win32") {
+  const taskName = "t3-openbot-proxy";
+  const logPath = NodePath.join(
+    process.env.LOCALAPPDATA || NodePath.join(NodeOS.homedir(), "AppData/Local"),
+    "t3-openbot-proxy.log",
+  );
+
+  // PowerShell also ends a single-quoted string at a curly quote.
+  const quotePowerShell = (value) => `'${value.replace(/['‘’‚‛]/g, "$&$&")}'`;
+
+  const runPowerShell = (script) => {
+    const result = NodeChildProcess.spawnSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+try {
+${script}
+} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }`,
+      ],
+      // PowerShell 7 passes on a module path that breaks Windows PowerShell.
+      { encoding: "utf8", env: { ...process.env, PSModulePath: undefined }, windowsHide: true },
+    );
+    if (result.error || result.status !== 0) {
+      const reason = (result.error?.message ?? result.stderr).trim();
+      console.error(`Task Scheduler setup failed: ${reason || `exit ${result.status}`}`);
+      process.exit(1);
+    }
+  };
+
+  // Also stops a connector that was started by hand: it would keep the port.
+  const remove = `
+Get-ScheduledTask -TaskPath '\\' -TaskName '${taskName}' -ErrorAction SilentlyContinue | ForEach-Object {
+  $_ | Stop-ScheduledTask
+  $_ | Unregister-ScheduledTask -Confirm:$false
+}
+for ($i = 0; $running = Get-CimInstance Win32_Process -Filter "Name = 'node.exe' AND CommandLine LIKE '%openbot-proxy.mjs%'"; $i++) {
+  if ($i -eq 20) { throw "could not stop the running connector (process $($running.ProcessId))" }
+  $running | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Start-Sleep -Milliseconds 250
+}`;
+
+  if (uninstall) {
+    runPowerShell(remove);
+    // Windows can hold the log for a moment after the connector stops; only recursive retries.
+    NodeFS.rmSync(logPath, { force: true, recursive: true, maxRetries: 10 });
+    console.log(`Removed scheduled task ${taskName} and ${logPath}`);
+    process.exit(0);
+  }
+
+  // conhost passes quotes on to cmd only around a path with spaces, so escape the others.
+  const quoteCmd = (path) => (/\s/.test(path) ? `"${path}"` : path.replace(/[&^()]/g, "^$&"));
+  // conhost --headless runs a console program without a window. cmd only adds the log; the
+  // redirect comes first because cmd drops the outer quotes of a command that starts with one.
+  const args = `--headless cmd.exe /d /c >> ${quoteCmd(logPath)} 2>&1 ${quoteCmd(process.execPath)} ${quoteCmd(proxyScript)}`;
+
+  // Restart on failure ignores a killed process. The repeating trigger does not: every minute it
+  // starts the connector, unless it is still running. Priority 5 is normal; tasks default to below
+  // normal, which slows down local voice.
+  runPowerShell(`${remove}
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$action = New-ScheduledTaskAction -Execute conhost.exe -Argument ${quotePowerShell(args)}
+$triggers = @(
+  New-ScheduledTaskTrigger -AtLogOn -User $user
+  New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
+)
+$settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -Priority 5
+$principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+Register-ScheduledTask -TaskName '${taskName}' -Description 'T3 OpenBot local CORS proxy' -Action $action -Trigger $triggers -Settings $settings -Principal $principal | Out-Null
+Start-ScheduledTask -TaskName '${taskName}'`);
+  console.log(`Started scheduled task ${taskName}; it starts again at every login.`);
+  console.log(`Logs: ${logPath}`);
 } else {
   console.error(`Unsupported platform for proxy service install: ${platform}`);
   process.exit(1);

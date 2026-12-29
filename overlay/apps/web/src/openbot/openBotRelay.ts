@@ -1,6 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- agents read these replies; no screen shows them */
 import type { OpenBotBridge, OpenBotSnapshot, OpenBotTaskState } from "./openbot-api.types";
 import { findOpenBot, openBotMentions } from "./openBotMentions";
+import { formatOpenBotThreadLink } from "./openBotThreadLinks";
 
 /** One tool call from an agent in a T3 Code thread, passed on by the connector. */
 export interface BotCall {
@@ -75,36 +76,37 @@ export async function answerBotCall(
     taskId = await bridge.features.sendBotTask(bot.id, task, taskId || null);
   } else if (!taskId) return { text: "task_id is missing.", isError: true };
 
+  const link = `Give the user this link to the bot's thread, exactly as written: ${formatOpenBotThreadLink({ agentId: bot.id, taskId }, bot.name)}`;
   const started = clock.now();
   const answered = (state: OpenBotTaskState) => {
     const files =
       state.files.length > 0 ? `\n\nFiles in its OpenBot thread: ${state.files.join(", ")}` : "";
-    return { text: `${state.answer}${files}\n\n(${bot.name}, task_id: ${taskId})`.trim() };
+    return { text: `${state.answer}${files}\n\n(${bot.name}, task_id: ${taskId})\n${link}`.trim() };
   };
   for (;;) {
     const state = await bridge.features.readBotTask(bot.id, taskId);
     if (state.failed) {
       return {
-        text: `${bot.name} could not finish: ${state.error ?? "unknown error"} (task_id: ${taskId})`,
+        text: `${bot.name} could not finish: ${state.error ?? "unknown error"} (task_id: ${taskId})\n${link}`,
         isError: true,
       };
     }
     const waiting = waitingForPerson(bridge.getSnapshot(), bot.id, state.threadId);
     if (waiting) {
       return {
-        text: `${bot.name} is waiting. ${waiting} Tell the user to answer it in OpenBot, then call wait_for_bot with task_id: ${taskId}`,
+        text: `${bot.name} is waiting. ${waiting} Tell the user to answer it in OpenBot, then call wait_for_bot with task_id: ${taskId}\n${link}`,
       };
     }
     const waited = clock.now() - started;
     if (!state.busy && (state.answer || state.files.length > 0)) return answered(state);
     if (!state.busy && waited > START_GRACE_MS) {
-      return { text: `${bot.name} finished without an answer. (task_id: ${taskId})` };
+      return { text: `${bot.name} finished without an answer. (task_id: ${taskId})\n${link}` };
     }
     if (waited >= WAIT_MS) {
       const why = state.hold ? ` It has not started yet: ${state.hold}.` : "";
       const progress = state.progress ? ` Now: ${state.progress}` : "";
       return {
-        text: `${bot.name} is still working.${why}${progress} Call wait_for_bot with task_id: ${taskId}`,
+        text: `${bot.name} is still working.${why}${progress} Call wait_for_bot with task_id: ${taskId}\n${link}`,
       };
     }
     await clock.sleep(POLL_MS);

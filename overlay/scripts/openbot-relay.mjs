@@ -10,7 +10,7 @@ const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const INSTRUCTIONS =
   "OpenBot bots are the user's own agents, separate from T3 Code's models and threads. " +
   "`model:openbot/<name>` in a message mentions one of them: hand it the work with ask_bot, " +
-  "not delegate_task. Pass on only what the user asked for, then report the bot's answer.";
+  "not delegate_task. Pass on only what the user asked for, then report the bot's answer with the thread link from the result.";
 
 const text = (description) => ({ type: "string", description });
 const TOOLS = [

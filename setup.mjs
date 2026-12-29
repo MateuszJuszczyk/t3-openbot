@@ -8,10 +8,25 @@ const here = import.meta.dirname;
 const target = resolve(process.argv[2] ?? join(here, "t3code"));
 const { t3code } = JSON.parse(readFileSync(join(here, "versions.json"), "utf8"));
 
+function quoteForCmd(arg) {
+  if (/^[A-Za-z0-9_./:=+-]+$/.test(arg)) return arg;
+  return `"${arg.replace(/"/g, '""')}"`;
+}
+
 function run(command, args, cwd = target) {
   console.log(`> ${command} ${args.join(" ")}`);
   const PATH = `${join(target, "node_modules/.bin")}${delimiter}${process.env.PATH}`;
-  const result = spawnSync(command, args, { cwd, stdio: "inherit", env: { ...process.env, PATH } });
+  const env = { ...process.env, PATH };
+  // On Windows, pnpm is a .cmd/.ps1 wrapper; run it through a shell as one quoted string (avoids DEP0190).
+  const result =
+    process.platform === "win32" && command === "pnpm"
+      ? spawnSync([command, ...args].map(quoteForCmd).join(" "), {
+          cwd,
+          stdio: "inherit",
+          env,
+          shell: true,
+        })
+      : spawnSync(command, args, { cwd, stdio: "inherit", env });
   if (result.error) console.error(result.error.message);
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
@@ -32,7 +47,7 @@ cpSync(join(here, "overlay"), target, { recursive: true });
 run("pnpm", ["install", "--frozen-lockfile"]);
 // Also downloads OpenBot's source at its pinned tag.
 run("node", ["scripts/build-openbot-embed.mjs"]);
-run("vp", ["build"], join(target, "apps/web"));
+run("pnpm", ["exec", "vp", "build"], join(target, "apps/web"));
 
 console.log(`
 Built: ${join(target, "apps/web/dist")}

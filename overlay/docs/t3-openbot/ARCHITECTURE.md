@@ -13,7 +13,7 @@ Instead of rewriting OpenBot's encrypted WebRTC/TeamRelay protocol, streaming ma
 
 1. **OpenBot Embed Bundle (`openbot-embed/` -> compiled via Bun/Vite to `apps/web/src/openbot/vendor/`)**
    - Pulls pinned `openbot-hub/openbot` into gitignored `.openbot-src/`.
-   - Compiles a single self-contained ES module (`openbot-embed.mjs`) + stylesheet (`openbot-embed.css`) using OpenBot's own Bun + SolidJS toolchain.
+   - Compiles an ES module (`openbot-embed.mjs`), the files it loads on demand (`chunks/`, `assets/`) and a stylesheet (`openbot-embed.css`) using OpenBot's own Bun + SolidJS toolchain.
    - Replaces Chrome-only storage via OpenBot's built-in `useStorageArea()` hook (`localStorage`-backed shim) and omits Chrome-tab / X.com content-script features.
    - Exposes a tiny framework-agnostic TypeScript API to T3 Code's React app:
      - `createOpenBotBridge(options)` — owns account auth, host discovery, persistent WebRTC/TeamRelay peer connection, workspace store, and pushes plain immutable snapshots (`status`, `hosts`, `activeHostId`, `agents`, `channels`, `unread`, `activeChat`, `pendingPrompts`) to React subscribers.

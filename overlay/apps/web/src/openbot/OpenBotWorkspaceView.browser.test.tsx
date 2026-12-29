@@ -1,3 +1,4 @@
+/* oxlint-disable t3code/no-mock-soup-in-tests -- the views need a route and a bridge, which only the embed provides */
 import { createElement } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
@@ -60,7 +61,7 @@ vi.mock(import("./OpenBotChatView"), () => ({
   },
 }));
 
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 import { OpenBotProvider, useOpenBotSidebarSnapshot } from "./OpenBotProvider";
 import { OpenBotSidebarSection } from "./OpenBotSidebarSection";
 import { OpenBotWorkspaceView } from "./OpenBotWorkspaceView";
@@ -99,6 +100,9 @@ const BASE_SNAPSHOT: OpenBotSnapshot = {
   status: "ready",
   error: null,
   offline: false,
+  online: true,
+  threadsSupported: false,
+  agentThreads: {},
   userEmail: "user@example.com",
   login: { status: "signed_out" },
   hosts: [{ hostId: "h1", name: "Home", role: "owner" }],
@@ -214,6 +218,7 @@ function createFakeBridge(initial: Partial<OpenBotSnapshot> = {}) {
     selectHost: vi.fn(async () => {}),
     openAgent,
     openChannel: vi.fn(),
+    loadAgentThreads: vi.fn(async () => {}),
     prefetchAgent,
     prefetchChannel,
     openAgentSettings: vi.fn(),
@@ -261,9 +266,13 @@ describe("OpenBot sidebar isolation, hover prefetch, single-click & offline work
     }
 
     const screen = await render(
-      createElement(OpenBotProvider, { bridge, children: createElement(SidebarSpy) }),
+      <OpenBotProvider bridge={bridge}>
+        <SidebarSpy />
+      </OpenBotProvider>,
     );
     await expect.element(screen.getByTestId("spy")).toHaveTextContent("2");
+    // The open chat itself matters to the sidebar: it highlights the thread.
+    await act(() => bridge.openAgent("bot-a"));
     const rendersAfterMount = renders;
 
     // 50 streaming deltas on activeChat with identical agents/channels/folders references
@@ -294,7 +303,7 @@ describe("OpenBot sidebar isolation, hover prefetch, single-click & offline work
         },
       });
     }
-    await new Promise((r) => setTimeout(r, 20));
+    await act(() => update({ totalUnread: 4 }));
     expect(renders).toBe(rendersAfterMount);
   });
 
@@ -307,14 +316,14 @@ describe("OpenBot sidebar isolation, hover prefetch, single-click & offline work
 
     const { bridge, openAgent, prefetchAgent } = createFakeBridge();
     const screen = await render(
-      createElement(OpenBotProvider, { bridge, children: createElement(OpenBotSidebarSection) }),
+      <OpenBotProvider bridge={bridge}>
+        <OpenBotSidebarSection />
+      </OpenBotProvider>,
     );
 
     const alphaButton = screen.getByRole("button", { name: /Alpha/ });
     await userEvent.hover(alphaButton);
-    await new Promise((r) => setTimeout(r, 90));
-
-    expect(prefetchAgent).toHaveBeenCalledWith("bot-a");
+    await expect.poll(() => prefetchAgent.mock.calls).toEqual([["bot-a"]]);
     expect(openAgent).not.toHaveBeenCalled();
 
     await userEvent.click(alphaButton);
@@ -335,12 +344,15 @@ describe("OpenBot sidebar isolation, hover prefetch, single-click & offline work
 
     const { bridge, openAgent, prefetchAgent } = createFakeBridge();
     const screen = await render(
-      createElement(OpenBotProvider, { bridge, children: createElement(OpenBotSidebarSection) }),
+      <OpenBotProvider bridge={bridge}>
+        <OpenBotSidebarSection />
+      </OpenBotProvider>,
     );
 
     const betaTile = screen.getByRole("button", { name: /Beta/ });
     await userEvent.hover(betaTile);
     await userEvent.unhover(betaTile);
+    // oxlint-disable-next-line t3code/no-frame-waits-in-browser-tests, t3code/no-real-time-wait-in-tests -- longer than the hover delay, to see that nothing happens
     await new Promise((r) => setTimeout(r, 90));
 
     expect(prefetchAgent).not.toHaveBeenCalled();
@@ -385,9 +397,9 @@ describe("OpenBot sidebar isolation, hover prefetch, single-click & offline work
     });
 
     const screen = await render(
-      createElement(
-        OpenBotProvider, { bridge, children: createElement(OpenBotWorkspaceView, { search: { kind: "agent", id: "bot-a" } }) },
-      ),
+      <OpenBotProvider bridge={bridge}>
+        <OpenBotWorkspaceView search={{ kind: "agent", id: "bot-a" }} />
+      </OpenBotProvider>,
     );
 
     const chatView = screen.getByTestId("mock-chat-view");
@@ -403,17 +415,17 @@ describe("OpenBot sidebar isolation, hover prefetch, single-click & offline work
     const { bridge, openAgent, closeConversation } = createFakeBridge();
 
     const screen = await render(
-      createElement(
-        OpenBotProvider, { bridge, children: createElement(OpenBotWorkspaceView, { search: { kind: "agent", id: "bot-a" } }) },
-      ),
+      <OpenBotProvider bridge={bridge}>
+        <OpenBotWorkspaceView search={{ kind: "agent", id: "bot-a" }} />
+      </OpenBotProvider>,
     );
     expect(openAgent).toHaveBeenCalledWith("bot-a", null);
     expect(closeConversation).not.toHaveBeenCalled();
 
     await screen.rerender(
-      createElement(
-        OpenBotProvider, { bridge, children: createElement(OpenBotWorkspaceView, { search: { kind: "agent", id: "bot-b" } }) },
-      ),
+      <OpenBotProvider bridge={bridge}>
+        <OpenBotWorkspaceView search={{ kind: "agent", id: "bot-b" }} />
+      </OpenBotProvider>,
     );
     expect(openAgent).toHaveBeenCalledWith("bot-b", null);
     expect(closeConversation).not.toHaveBeenCalled();

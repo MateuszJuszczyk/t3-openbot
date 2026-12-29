@@ -1,0 +1,2 @@
+# Keep text files at LF so t3code.patch and overlay/ match upstream T3 Code on Windows.
+* text=auto eol=lf

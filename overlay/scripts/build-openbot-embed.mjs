@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeURL from "node:url";
@@ -56,10 +57,12 @@ const outputs = [
   "openbot-embed.css",
   "openbot-settings.mjs",
   "openbot-settings.css",
+  "chunks",
+  "assets",
 ];
 for (const name of outputs) {
   const file = NodePath.join(vendorDir, name);
-  if (NodeFS.existsSync(file)) NodeFS.rmSync(file);
+  if (NodeFS.existsSync(file)) NodeFS.rmSync(file, { recursive: true, force: true });
 }
 
 run(
@@ -109,8 +112,15 @@ const ROLLDOWN_PREFIX = "// \\0rolldown/runtime.js\n";
 let embedSource = NodeFS.readFileSync(embedPath, "utf8");
 if (embedSource.startsWith(ROLLDOWN_PREFIX)) {
   embedSource = embedSource.slice(ROLLDOWN_PREFIX.length);
-  NodeFS.writeFileSync(embedPath, embedSource);
 }
+// T3 Code keeps compiled code by address. The frontend adds this version to the address, so an
+// update never runs an old entry that asks for chunks which are gone.
+const version = NodeCrypto.createHash("sha256")
+  .update(embedSource)
+  .update(NodeFS.readFileSync(NodePath.join(vendorDir, "openbot-settings.mjs")))
+  .digest("hex")
+  .slice(0, 16);
+NodeFS.writeFileSync(embedPath, `/* build ${version} */\n${embedSource}`);
 
 const cssPath = NodePath.join(vendorDir, "openbot-embed.css");
 const hostCssPath = NodePath.join(vendorDir, "openbot-embed-host.css");

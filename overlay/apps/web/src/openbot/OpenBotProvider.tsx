@@ -1,16 +1,14 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
-  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { msg } from "gt-react";
 
-import type { OpenBotBridge, OpenBotSnapshot } from "./openbot-api.types";
+import type { OpenBotActiveChat, OpenBotBridge, OpenBotSnapshot } from "./openbot-api.types";
 
 import { loadOpenBotEmbed } from "./loadOpenBotEmbed";
 
@@ -50,6 +48,7 @@ const LOADING_SNAPSHOT: OpenBotSnapshot = {
   status: "loading",
   error: null,
   offline: false,
+  online: false,
   userEmail: null,
   login: { status: "loading" },
   hosts: [],
@@ -61,6 +60,8 @@ const LOADING_SNAPSHOT: OpenBotSnapshot = {
   models: [],
   activeChat: null,
   activeChannel: null,
+  threadsSupported: false,
+  agentThreads: {},
   pendingPrompts: [],
   pendingApprovals: [],
   pendingTakeovers: [],
@@ -98,18 +99,13 @@ export function OpenBotProvider({
   readonly children: ReactNode;
   readonly bridge?: OpenBotBridge;
 }) {
-  const [bridge, setBridge] = useState<OpenBotBridge | null>(providedBridge ?? null);
-  const [loading, setLoading] = useState(!providedBridge);
+  const [bridge, setBridge] = useState<OpenBotBridge | null>(null);
+  const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the OpenBot embed bundle once at app startup
   useEffect(() => {
-    if (providedBridge) {
-      setBridge(providedBridge);
-      setLoading(false);
-      setLoadError(null);
-      return;
-    }
+    if (providedBridge) return;
     let disposed = false;
     let activeBridge: OpenBotBridge | null = null;
     void (async () => {
@@ -140,9 +136,9 @@ export function OpenBotProvider({
   }, [providedBridge]);
 
   const contextValue: OpenBotContextValue = {
-    bridge,
+    bridge: providedBridge ?? bridge,
     loadError,
-    loading,
+    loading: !providedBridge && loading,
   };
 
   return <OpenBotContext.Provider value={contextValue}>{children}</OpenBotContext.Provider>;
@@ -154,10 +150,8 @@ export function useOpenBot(): OpenBotContextValue {
 
 export function useOpenBotSnapshot(): OpenBotSnapshot {
   const { bridge, loading, loadError } = useOpenBot();
-  const subscribe = useCallback(
-    (listener: () => void) => (bridge ? bridge.subscribe(listener) : () => undefined),
-    [bridge],
-  );
+  const subscribe = (listener: () => void) =>
+    bridge ? bridge.subscribe(listener) : () => undefined;
   return useSyncExternalStore(
     subscribe,
     () => {
@@ -169,6 +163,23 @@ export function useOpenBotSnapshot(): OpenBotSnapshot {
   );
 }
 
+/** Reads a slice and returns the previous one while it is equal, so subscribers skip renders. */
+function selectedSnapshotReader<T>(
+  read: () => OpenBotSnapshot,
+  select: (snapshot: OpenBotSnapshot) => T,
+  isEqual: (left: T, right: T) => boolean,
+): () => T {
+  let last: { raw: OpenBotSnapshot; selected: T } | null = null;
+  return () => {
+    const raw = read();
+    if (last?.raw === raw) return last.selected;
+    const next = select(raw);
+    const selected = last && isEqual(last.selected, next) ? last.selected : next;
+    last = { raw, selected };
+    return selected;
+  };
+}
+
 /**
  * Subscribes only to the selected slice of `OpenBotSnapshot`.
  * Components using this do not re-render when unrelated slices (such as `activeChat` deltas) change.
@@ -178,33 +189,17 @@ export function useOpenBotSelector<T>(
   isEqual: (left: T, right: T) => boolean = Object.is,
 ): T {
   const { bridge, loading, loadError } = useOpenBot();
-  const subscribe = useCallback(
-    (listener: () => void) => (bridge ? bridge.subscribe(listener) : () => undefined),
-    [bridge],
+  const subscribe = (listener: () => void) =>
+    bridge ? bridge.subscribe(listener) : () => undefined;
+  const getSnapshot = selectedSnapshotReader(
+    () => {
+      if (loadError) return loadErrorSnapshot(loadError);
+      return loading || !bridge ? LOADING_SNAPSHOT : bridge.getSnapshot();
+    },
+    select,
+    isEqual,
   );
-  const getSnapshot = useMemo(() => {
-    let hasValue = false;
-    let prevRaw: OpenBotSnapshot | null = null;
-    let prevSelected!: T;
-    return () => {
-      const raw = loadError
-        ? loadErrorSnapshot(loadError)
-        : loading || !bridge
-          ? LOADING_SNAPSHOT
-          : bridge.getSnapshot();
-      if (hasValue && raw === prevRaw) return prevSelected;
-      const next = select(raw);
-      if (hasValue && isEqual(prevSelected, next)) {
-        prevRaw = raw;
-        return prevSelected;
-      }
-      hasValue = true;
-      prevRaw = raw;
-      prevSelected = next;
-      return next;
-    };
-  }, [bridge, loading, loadError, select, isEqual]);
-  const getServerSnapshot = useMemo(() => () => select(LOADING_SNAPSHOT), [select]);
+  const getServerSnapshot = () => select(LOADING_SNAPSHOT);
   return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 }
 
@@ -217,6 +212,15 @@ export interface OpenBotSidebarSnapshot {
   readonly agents: OpenBotSnapshot["agents"];
   readonly channels: OpenBotSnapshot["channels"];
   readonly capabilities: OpenBotSnapshot["capabilities"];
+  readonly online: OpenBotSnapshot["online"];
+  readonly activeHostId: OpenBotSnapshot["activeHostId"];
+  readonly threadsSupported: OpenBotSnapshot["threadsSupported"];
+  readonly agentThreads: OpenBotSnapshot["agentThreads"];
+  readonly changes: Pick<OpenBotSnapshot["changes"], "dashboard">;
+  readonly activeChat: Pick<
+    OpenBotActiveChat,
+    "agentId" | "taskId" | "draftThread" | "threads"
+  > | null;
 }
 
 function selectSidebarSnapshot(snapshot: OpenBotSnapshot): OpenBotSidebarSnapshot {
@@ -229,13 +233,35 @@ function selectSidebarSnapshot(snapshot: OpenBotSnapshot): OpenBotSidebarSnapsho
     agents: snapshot.agents,
     channels: snapshot.channels,
     capabilities: snapshot.capabilities,
+    online: snapshot.online,
+    activeHostId: snapshot.activeHostId,
+    threadsSupported: snapshot.threadsSupported,
+    agentThreads: snapshot.agentThreads,
+    changes: snapshot.changes,
+    activeChat: snapshot.activeChat,
   };
 }
 
-function sameSidebarSnapshot(
-  left: OpenBotSidebarSnapshot,
-  right: OpenBotSidebarSnapshot,
+/** Which chat is open and its thread names; streamed messages do not matter to the sidebar. */
+function sameSidebarChat(
+  left: OpenBotSidebarSnapshot["activeChat"],
+  right: OpenBotSidebarSnapshot["activeChat"],
 ): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.agentId === right.agentId &&
+    left.taskId === right.taskId &&
+    left.draftThread === right.draftThread &&
+    left.threads?.length === right.threads?.length &&
+    (left.threads ?? []).every((thread, index) => {
+      const other = right.threads?.[index];
+      return thread.id === other?.id && thread.title === other.title;
+    })
+  );
+}
+
+function sameSidebarSnapshot(left: OpenBotSidebarSnapshot, right: OpenBotSidebarSnapshot): boolean {
   return (
     left.status === right.status &&
     left.error === right.error &&
@@ -244,11 +270,17 @@ function sameSidebarSnapshot(
     left.folders === right.folders &&
     left.agents === right.agents &&
     left.channels === right.channels &&
-    left.capabilities === right.capabilities
+    left.capabilities === right.capabilities &&
+    left.online === right.online &&
+    left.activeHostId === right.activeHostId &&
+    left.threadsSupported === right.threadsSupported &&
+    left.agentThreads === right.agentThreads &&
+    left.changes.dashboard === right.changes.dashboard &&
+    sameSidebarChat(left.activeChat, right.activeChat)
   );
 }
 
-/** Sidebar-only subscription: ignores active chat opens, streaming deltas, models and change counters. */
+/** Sidebar-only subscription: ignores streaming deltas, models and change counters. */
 export function useOpenBotSidebarSnapshot(): OpenBotSidebarSnapshot {
   return useOpenBotSelector(selectSidebarSnapshot, sameSidebarSnapshot);
 }

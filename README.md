@@ -56,21 +56,22 @@ And across all of them:
 - **One search for every bot.** Plus pinned messages.
 - **Up next.** Upcoming routines and running workflows in one place. You can approve, pause or stop a workflow there.
 - **Dashboards.** The pages and cards your bots build, with live charts.
+- **Sidebar shortcuts.** Open the sidebar settings next to OpenBot and drag a dashboard or a thread from the active chat onto the OpenBot sidebar. Click a shortcut to open it or hover and click × to unpin it. Shortcuts are saved locally for each server.
 - **Email.** Read the server's mail, and reply, sort and send.
 - **Marketplace.** Connect apps like GitHub or Slack, and add ready-made agents and skills.
 - **Server settings.** OpenBot's own pages for providers, personality, members and permissions.
-- **Threads and channels.** Branch, rename or close a thread, attach any file, or dictate a message.
+- **Threads and channels.** Branch, rename or close a thread, attach any file, or dictate a message. When an agent in a T3 Code thread asks a bot, its reply links to the bot's thread (plain text in refurnish).
 
 ![One search across all bots (sample data)](docs/search.png)
 
 You see the screens your OpenBot server and role allow. Passwords and building workflows stay in OpenBot itself.
 
 > [!NOTE]
-> Bots in threads work in threads on the computer that runs the connector, while T3 Code is open. The first time OpenBot connects, the frontend adds an `openbot` MCP server to that computer's T3 Code settings, so agents in your threads can give tasks to your bots. Turn it off with **@ bots in threads** under the sliders button. In a thread you already started, send `/clear` first.
+> Bots in threads need T3 Code open and connected to OpenBot on the computer the thread runs on. That can be another computer connected to T3 Code, if it has this frontend and **@ bots in threads** on too. Use the same OpenBot server and account on both: the `@` list shows the bots of the computer you are typing on. The first time OpenBot connects, the frontend adds an `openbot` MCP server to that computer's T3 Code settings, so agents in your threads can give tasks to your bots. Turn it off with **@ bots in threads** under the sliders button. In a thread you already started, send `/clear` first.
 
 ## Install
 
-You need [T3 Code Desktop](https://t3.codes), [OpenBot](https://github.com/openbot-hub/openbot), macOS or Linux (with systemd), and git, Node, pnpm and bun.
+You need [T3 Code Desktop](https://t3.codes), [OpenBot](https://github.com/openbot-hub/openbot), macOS, Linux (with systemd) or Windows, and git, Node, pnpm and bun.
 
 **1. Get it and build it**
 
@@ -80,7 +81,7 @@ cd t3-openbot
 node setup.mjs
 ```
 
-**2. Start the connector.** It's a small local service that links T3 Code to OpenBot. It also starts at every login.
+**2. Start the connector.** It's a small local service that links T3 Code to OpenBot. It also starts at every login, and again if it stops. On Windows it runs as a scheduled task, with no window and no admin rights, and comes back within a minute.
 
 ```sh
 node t3code/scripts/install-openbot-proxy-agent.mjs
@@ -116,7 +117,7 @@ Your refurnish folder stays as it was. After you update refurnish or this repo, 
 
 **Update:** pull this repo, delete the old `t3code` folder and run `node setup.mjs` again. Then run `node t3code/scripts/install-openbot-proxy-agent.mjs` to restart the connector, and choose **View → Reload** in T3 Code.
 
-**Go back to stock T3 Code:** switch the frontend back from the **View** menu. To remove the connector too:
+**Go back to stock T3 Code:** switch the frontend back from the **View** menu. To stop and remove the connector too, on any system:
 
 ```sh
 node t3code/scripts/install-openbot-proxy-agent.mjs --uninstall
@@ -145,6 +146,12 @@ This repo holds only the custom code. `setup.mjs` downloads T3 Code and OpenBot 
 | `versions.json` | the T3 Code commit it is built on |
 
 **Want to change something?** Edit and commit in the `t3code` checkout, then copy the result back here with `node export.mjs t3code`. Issues and pull requests are welcome.
+
+## Voice and your ChatGPT plan
+
+By default, speech recognition and the voice run on your own computer. **Codex live voice** in the voice settings is the one voice mode that uses your ChatGPT plan. It's off by default and goes through the official Codex app-server.
+
+OpenAI [allows this sign-in](https://learn.chatgpt.com/docs/app-server) in local and open-source apps, but not in commercial or hosted services. Its main docs don't cover the voice part, so it may change. Turn it on at your own discretion, and only with your own account.
 
 ## Credits
 

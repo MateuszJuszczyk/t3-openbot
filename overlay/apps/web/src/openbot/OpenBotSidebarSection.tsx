@@ -24,7 +24,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -32,6 +32,7 @@ import { cn } from "../lib/utils";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
 import {
   Menu,
   MenuCheckboxItem,
@@ -45,20 +46,37 @@ import {
   MenuTrigger,
 } from "../components/ui/menu";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../components/ui/preview-card";
+import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarGroup } from "../components/ui/sidebar";
 import { OpenBotAvatar } from "./OpenBotAvatar";
-import { useOpenBotBridge, useOpenBotSelector, useOpenBotSidebarSnapshot } from "./OpenBotProvider";
+import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
+import {
+  type OpenBotSidebarSnapshot,
+  useOpenBotBridge,
+  useOpenBotSidebarSnapshot,
+} from "./OpenBotProvider";
 import type {
   OpenBotAgentSummary,
+  OpenBotAgentThreads,
+  OpenBotBridge,
   OpenBotChannelSummary,
   OpenBotConnectionStatus,
 } from "./openbot-api.types";
+import {
+  activeThreadListed,
+  hasMoreSidebarThreads,
+  resolveActiveThreadId,
+  sidebarBotIsCurrent,
+  visibleSidebarAgentIds,
+  visibleSidebarThreads,
+} from "./sidebarThreads";
 import { observeResize } from "~/lib/observeResize";
 import { TILE_GAP, tileRowSizes } from "./tileRows";
 import { useBotsInThreads } from "./useBotsInThreads";
 
 const COLLAPSED_KEY = "t3-openbot:sidebar-collapsed";
 const COLLAPSED_FOLDERS_KEY = "t3-openbot:collapsed-folders";
+const EXPANDED_AGENTS_KEY = "t3-openbot:expanded-agents";
 const HIDDEN_ITEMS_KEY = "t3-openbot:hidden-items";
 const LAYOUT_KEY = "t3-openbot:sidebar-layout";
 const TILE_NAMES_KEY = "t3-openbot:tile-names";
@@ -92,6 +110,27 @@ function readCollapsedFolders(): ReadonlySet<string> {
 function writeCollapsedFolders(next: ReadonlySet<string>): void {
   try {
     localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify([...next]));
+  } catch {
+    /* ignore */
+  }
+}
+
+function readExpandedAgents(): ReadonlySet<string> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_AGENTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((entry): entry is string => typeof entry === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeExpandedAgents(next: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(EXPANDED_AGENTS_KEY, JSON.stringify([...next]));
   } catch {
     /* ignore */
   }
@@ -142,29 +181,32 @@ function itemPinned(item: SidebarItem): boolean {
 
 function useHoverPrefetch(onPrefetch: (() => void) | undefined) {
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancel = useCallback(() => {
+  const cancel = () => {
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-  }, []);
-  useEffect(() => cancel, [cancel]);
-  const schedule = useCallback(() => {
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending prefetch when the row goes away
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const schedule = () => {
     if (!onPrefetch) return;
     cancel();
     timerRef.current = setTimeout(() => {
       timerRef.current = null;
       onPrefetch();
     }, HOVER_PREFETCH_DELAY_MS);
-  }, [cancel, onPrefetch]);
-  const immediate = useCallback(
-    (event: { readonly button: number }) => {
-      if (event.button !== 0 || !onPrefetch) return;
-      cancel();
-      onPrefetch();
-    },
-    [cancel, onPrefetch],
-  );
+  };
+  const immediate = (event: { readonly button: number }) => {
+    if (event.button !== 0 || !onPrefetch) return;
+    cancel();
+    onPrefetch();
+  };
   return {
     onPointerEnter: schedule,
     onPointerLeave: cancel,
@@ -172,6 +214,25 @@ function useHoverPrefetch(onPrefetch: (() => void) | undefined) {
     onBlur: cancel,
     onPointerDown: immediate,
   };
+}
+
+type OpenBotSidebarBridge = Pick<
+  OpenBotBridge,
+  | "openSignIn"
+  | "openAgent"
+  | "openChannel"
+  | "retry"
+  | "loadAgentThreads"
+  | "prefetchAgent"
+  | "prefetchChannel"
+> & {
+  readonly features: Pick<OpenBotBridge["features"], "listDashboardPages">;
+};
+
+interface OpenBotSidebarBotsInThreads {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly setEnabled: (next: boolean) => void;
 }
 
 interface OpenBotSidebarRowProps {
@@ -185,6 +246,10 @@ interface OpenBotSidebarRowProps {
   readonly needsAttention: boolean;
   readonly onOpen: () => void;
   readonly onPrefetch?: () => void;
+  readonly expanded?: boolean;
+  readonly onToggleExpanded?: () => void;
+  readonly expandLabel?: string;
+  readonly threadsId?: string;
 }
 
 const OpenBotSidebarRow = memo(function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
@@ -199,61 +264,315 @@ const OpenBotSidebarRow = memo(function OpenBotSidebarRow(props: OpenBotSidebarR
       ? formatCompactRelativeTime(props.updatedAt, m, Date.parse(`${nowMinute}:00.000Z`))
       : "";
   return (
-    <button
-      type="button"
-      onClick={props.onOpen}
-      {...prefetchHandlers}
-      aria-current={props.active ? "page" : undefined}
+    <div
       className={cn(
-        "group/sidebar-row flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "group/sidebar-row flex w-full items-stretch rounded-md transition-colors",
         props.active
           ? "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70"
           : "hover:bg-sidebar-row-hover",
       )}
     >
-      {props.icon}
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center justify-between gap-2">
-          <span
-            className={cn(
-              "truncate text-sm leading-tight",
-              recede
-                ? "font-normal text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
-                : "font-medium text-sidebar-foreground",
-            )}
-          >
-            {props.name}
-          </span>
-          <span
-            className={cn(
-              "shrink-0 text-xs tabular-nums",
-              recede ? "text-sidebar-muted-foreground/75" : "text-sidebar-muted-foreground",
-            )}
-          >
-            {time}
-          </span>
-        </span>
-        <span className="mt-0.5 flex items-center justify-between gap-2">
-          <span
-            className={cn(
-              "truncate text-xs leading-tight",
-              recede
-                ? "text-sidebar-muted-foreground/75 group-hover/sidebar-row:text-sidebar-muted-foreground"
-                : "text-sidebar-muted-foreground",
-            )}
-          >
-            {props.subtitle || "\u00a0"}
-          </span>
-          {unread ? (
-            <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs font-semibold text-primary-foreground tabular-nums">
-              {Math.min(props.unreadCount, 99)}
+      <button
+        type="button"
+        onClick={props.onOpen}
+        {...prefetchHandlers}
+        aria-current={props.active ? "page" : undefined}
+        className="group/sidebar-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {props.icon}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                "truncate text-sm leading-tight",
+                recede
+                  ? "font-normal text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                  : "font-medium text-sidebar-foreground",
+              )}
+            >
+              {props.name}
             </span>
-          ) : null}
+            <span
+              className={cn(
+                "shrink-0 text-xs tabular-nums",
+                recede ? "text-sidebar-muted-foreground/75" : "text-sidebar-muted-foreground",
+              )}
+            >
+              {time}
+            </span>
+          </span>
+          <span className="mt-0.5 flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                "truncate text-xs leading-tight",
+                recede
+                  ? "text-sidebar-muted-foreground/75 group-hover/sidebar-row:text-sidebar-muted-foreground"
+                  : "text-sidebar-muted-foreground",
+              )}
+            >
+              {props.subtitle || "\u00a0"}
+            </span>
+            {unread ? (
+              <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs font-semibold text-primary-foreground tabular-nums">
+                {Math.min(props.unreadCount, 99)}
+              </span>
+            ) : null}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      {props.onToggleExpanded ? (
+        <button
+          type="button"
+          onClick={props.onToggleExpanded}
+          aria-expanded={props.expanded}
+          aria-controls={props.expanded ? props.threadsId : undefined}
+          aria-label={props.expandLabel}
+          className="flex w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 transition-transform",
+              props.expanded ? "" : "-rotate-90",
+            )}
+          />
+        </button>
+      ) : null}
+    </div>
   );
 });
+
+function OpenBotAgentThreadsPanel({
+  agent,
+  threads,
+  bridge,
+  activeThreadId,
+  threadsId,
+  online,
+  offline,
+  onOpenThread,
+}: {
+  readonly agent: OpenBotAgentSummary;
+  readonly threads: OpenBotAgentThreads | undefined;
+  readonly bridge: OpenBotSidebarBridge | null;
+  readonly activeThreadId: string | null;
+  readonly threadsId: string;
+  readonly online: boolean;
+  readonly offline: boolean;
+  readonly onOpenThread: (taskId: string) => void;
+}) {
+  const gt = useGT();
+  const [showAll, setShowAll] = useState(false);
+  const [focusThreadId, setFocusThreadId] = useState<string | null>(null);
+  const firstNewThread = useRef<HTMLButtonElement | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus to the first thread Show more revealed
+  useEffect(() => {
+    if (!focusThreadId) return;
+    firstNewThread.current?.focus();
+  }, [focusThreadId]);
+
+  const available =
+    threads !== undefined && threads.status !== "failed" && threads.threads.length > 0;
+  if (!online && !available) {
+    const message = offline
+      ? gt`Offline: threads will load when connected`
+      : gt`Waiting for connection…`;
+    return (
+      <p
+        id={threadsId}
+        role="status"
+        className="ms-6 px-1.5 py-1 text-xs wrap-anywhere text-sidebar-muted-foreground"
+      >
+        {message}
+      </p>
+    );
+  }
+  if (threads?.status === "failed") {
+    const failure = threads.error?.trim() ? threads.error : gt`Could not load threads`;
+    return (
+      <div
+        id={threadsId}
+        role="alert"
+        className="ms-6 flex items-start gap-2 px-1.5 py-1 text-xs text-sidebar-muted-foreground"
+      >
+        <span className="min-w-0 flex-1 wrap-anywhere">{failure}</span>
+        <button
+          type="button"
+          onClick={() => void bridge?.loadAgentThreads(agent.id)}
+          aria-label={gt`Retry loading threads for ${{ name: agent.name }}`}
+          className="shrink-0 cursor-pointer rounded-sm px-1 font-medium text-sidebar-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <T>Retry</T>
+        </button>
+      </div>
+    );
+  }
+  if (
+    !threads ||
+    ((threads.status === "loading" || threads.status === "reloading") &&
+      threads.threads.length === 0)
+  ) {
+    return (
+      <p
+        id={threadsId}
+        role="status"
+        className="ms-6 flex items-center gap-1.5 px-1.5 py-1 text-xs text-sidebar-muted-foreground"
+      >
+        <Spinner size="xs" role="presentation" aria-label={undefined} aria-hidden="true" />
+        <T>Loading threads…</T>
+      </p>
+    );
+  }
+  if (threads.threads.length === 0) {
+    return (
+      <p id={threadsId} className="ms-6 px-1.5 py-1 text-xs text-sidebar-muted-foreground">
+        <T>No open threads</T>
+      </p>
+    );
+  }
+  const shown = visibleSidebarThreads(threads.threads, showAll, activeThreadId);
+  const more = hasMoreSidebarThreads(threads.threads, showAll, activeThreadId);
+  const showMore = () => {
+    const visibleIds = new Set(shown.map((thread) => thread.id));
+    const firstHidden = threads.threads.find((thread) => !visibleIds.has(thread.id));
+    setFocusThreadId(firstHidden?.id ?? null);
+    setShowAll(true);
+  };
+  return (
+    <ul
+      id={threadsId}
+      aria-label={gt`Threads for ${{ name: agent.name }}`}
+      className="ms-6 flex flex-col gap-0.5 border-s border-sidebar-border/60 ps-2"
+    >
+      {shown.map((thread) => {
+        const active = thread.id === activeThreadId;
+        return (
+          <li key={thread.id}>
+            <SharedTooltipTrigger
+              label={thread.title}
+              render={
+                <button
+                  ref={thread.id === focusThreadId ? firstNewThread : undefined}
+                  type="button"
+                  onClick={() => onOpenThread(thread.id)}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={thread.working ? gt`${{ title: thread.title }}, working` : undefined}
+                  className={cn(
+                    "flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    active
+                      ? "bg-sidebar-row-active font-medium text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+                      : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                  )}
+                />
+              }
+            >
+              <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+              {thread.working ? (
+                <Spinner
+                  size="xs"
+                  tone="muted"
+                  role="presentation"
+                  aria-label={undefined}
+                  aria-hidden="true"
+                  className="shrink-0"
+                />
+              ) : null}
+            </SharedTooltipTrigger>
+          </li>
+        );
+      })}
+      {more ? (
+        <li>
+          <button
+            type="button"
+            onClick={showMore}
+            className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-sidebar-muted-foreground outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
+            <T>Show more</T>
+          </button>
+        </li>
+      ) : null}
+    </ul>
+  );
+}
+
+function OpenBotAgentRow({
+  agent,
+  bridge,
+  activeAgent,
+  activeThreadId,
+  threadsSupported,
+  expanded,
+  threads,
+  online,
+  offline,
+  onToggleExpanded,
+  onOpenAgent,
+  onOpenThread,
+  onPrefetch,
+}: {
+  readonly agent: OpenBotAgentSummary;
+  readonly bridge: OpenBotSidebarBridge | null;
+  readonly activeAgent: boolean;
+  readonly activeThreadId: string | null;
+  readonly threadsSupported: boolean;
+  readonly expanded: boolean;
+  readonly threads: OpenBotAgentThreads | undefined;
+  readonly online: boolean;
+  readonly offline: boolean;
+  readonly onToggleExpanded: () => void;
+  readonly onOpenAgent: () => void;
+  readonly onOpenThread: (taskId: string) => void;
+  readonly onPrefetch: () => void;
+}) {
+  const gt = useGT();
+  const threadsId = useId();
+  const working = agent.status === "working";
+  const threadListed = activeThreadListed(threads, activeThreadId);
+  const current = sidebarBotIsCurrent(activeAgent, threadsSupported && expanded, threadListed);
+  const expandProps = threadsSupported
+    ? {
+        expanded,
+        onToggleExpanded,
+        threadsId,
+        expandLabel: expanded
+          ? gt`Collapse threads for ${{ name: agent.name }}`
+          : gt`Expand threads for ${{ name: agent.name }}`,
+      }
+    : {};
+  return (
+    <div className="flex flex-col gap-0.5">
+      <OpenBotSidebarRow
+        icon={<OpenBotAvatar agent={agent} size={38} />}
+        name={agent.name}
+        subtitle={
+          working ? gt`Working…` : stripPreviewMarkdown(agent.preview) || (agent.title ?? "").trim()
+        }
+        updatedAt={agent.updatedAt}
+        unreadCount={agent.unreadCount}
+        active={current}
+        needsAttention={agent.pendingPromptCount > 0 || working}
+        onOpen={onOpenAgent}
+        onPrefetch={onPrefetch}
+        {...expandProps}
+      />
+      {threadsSupported && expanded ? (
+        <OpenBotAgentThreadsPanel
+          agent={agent}
+          threads={threads}
+          bridge={bridge}
+          activeThreadId={activeThreadId}
+          threadsId={threadsId}
+          online={online}
+          offline={offline}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
+    </div>
+  );
+}
 
 function ChannelIcon() {
   return (
@@ -283,9 +602,13 @@ function TileCard({ item }: { readonly item: SidebarItem }) {
       <div className="flex items-center gap-2.5">
         {agent ? (
           <OpenBotAvatar agent={agent} size={32} showStatusBadge={false} />
-        ) : (
-          <Hash className="size-4 shrink-0 text-muted-foreground" />
-        )}
+        ) : item.kind === "channel" ? (
+          <OpenBotChannelIcon
+            channel={item.channel}
+            size={32}
+            fallback={<Hash className="size-4 shrink-0 text-muted-foreground" />}
+          />
+        ) : null}
         <span className="min-w-0 flex-1">
           <span className="block truncate text-sm font-medium">{itemName(item)}</span>
           {agent?.title ? (
@@ -358,7 +681,11 @@ const OpenBotTile = memo(function OpenBotTile({
           {item.kind === "agent" ? (
             <OpenBotAvatar agent={item.agent} size={28} />
           ) : (
-            <Hash className="size-4 text-sidebar-muted-foreground" />
+            <OpenBotChannelIcon
+              channel={item.channel}
+              size={28}
+              fallback={<Hash className="size-4 text-sidebar-muted-foreground" />}
+            />
           )}
           {unread > 0 ? (
             <span className="absolute top-1 right-1 rounded-full bg-primary px-1.5 text-3xs font-semibold text-primary-foreground tabular-nums">
@@ -390,12 +717,35 @@ interface OpenBotSidebarSectionProps {
 
 export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const botsInThreads = useBotsInThreads();
-  const gt = useGT();
   const snapshot = useOpenBotSidebarSnapshot();
   const bridge = useOpenBotBridge();
+  return (
+    <OpenBotSidebarView
+      hidden={hidden ?? false}
+      snapshot={snapshot}
+      bridge={bridge}
+      botsInThreads={botsInThreads}
+    />
+  );
+}
+
+export interface OpenBotSidebarViewProps {
+  readonly hidden: boolean;
+  readonly snapshot: OpenBotSidebarSnapshot;
+  readonly bridge: OpenBotSidebarBridge | null;
+  readonly botsInThreads: OpenBotSidebarBotsInThreads;
+}
+
+export function OpenBotSidebarView({
+  hidden,
+  snapshot,
+  bridge,
+  botsInThreads,
+}: OpenBotSidebarViewProps) {
+  const gt = useGT();
   const navigate = useNavigate();
   const header = useRef<HTMLDivElement>(null);
-  const host = useOpenBotSelector(s=>s.activeHostId);
+  const host = snapshot.activeHostId;
   const [shortcuts, setShortcuts] = useLocalStorage(
     `t3-openbot:shortcuts:${host}`,
     emptyShortcuts,
@@ -404,19 +754,23 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const pages = useOpenBotData(
     menuOpen && snapshot.capabilities?.dashboardPages && bridge ? host : null,
-    useOpenBotSelector(s=>s.changes.dashboard),
+    snapshot.changes.dashboard,
     async () => bridge?.features.listDashboardPages() ?? [],
   );
-  const chat = useOpenBotSelector(s=>menuOpen ? s.activeChat : null);
+  const chat = snapshot.activeChat;
   const [over, setOver] = useState(false);
-  const activeShortcut = useRouterState({select: state=>{
-    if(state.location.pathname!=="/openbot")return null;
-    const search=state.location.search as Record<string,unknown>;
-    return search.view==="dashboard" ? search.id : search.task;
-  }});
+  const activeShortcut = useRouterState({
+    select: (state): string | null => {
+      if (state.location.pathname !== "/openbot") return null;
+      const search = state.location.search as Record<string, unknown>;
+      const id = search.view === "dashboard" ? search.id : search.task;
+      return typeof id === "string" ? id : null;
+    },
+  });
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [collapsedFolders, setCollapsedFolders] =
     useState<ReadonlySet<string>>(readCollapsedFolders);
+  const [expandedAgents, setExpandedAgents] = useState<ReadonlySet<string>>(readExpandedAgents);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [hiddenItems, setHiddenItems] = useLocalStorage(
     HIDDEN_ITEMS_KEY,
@@ -440,6 +794,11 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const activeAgentId = activeRoute.startsWith("agent:") ? activeRoute.slice(6) : null;
   const activeChannelId = activeRoute.startsWith("channel:") ? activeRoute.slice(8) : null;
   const isUtilityRoute = activeRoute.startsWith("view:");
+  const activeThreadId = resolveActiveThreadId(
+    activeAgentId,
+    activeAgentId ? activeShortcut : null,
+    snapshot.activeChat,
+  );
 
   const toggleCollapsed = () => {
     setCollapsed((value) => {
@@ -463,66 +822,99 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
     });
   };
 
-  const everyItem = useMemo<SidebarItem[]>(
-    () => [
-      ...snapshot.agents.map((agent): SidebarItem => ({ kind: "agent", agent })),
-      ...snapshot.channels.map((channel): SidebarItem => ({ kind: "channel", channel })),
-    ],
-    [snapshot.agents, snapshot.channels],
-  );
-  const combinedItems = useMemo(
-    () => everyItem.filter((item) => !hiddenItems.includes(itemKey(item))),
-    [everyItem, hiddenItems],
-  );
-  const totalUnread = useMemo(
-    () => combinedItems.reduce((sum, item) => sum + itemUnread(item), 0),
-    [combinedItems],
-  );
+  const toggleExpanded = (agentId: string) => {
+    setExpandedAgents((current) => {
+      const next = new Set(current);
+      if (next.has(agentId)) next.delete(agentId);
+      else next.add(agentId);
+      writeExpandedAgents(next);
+      return next;
+    });
+  };
+
+  const everyItem: SidebarItem[] = [
+    ...snapshot.agents.map((agent): SidebarItem => ({ kind: "agent", agent })),
+    ...snapshot.channels.map((channel): SidebarItem => ({ kind: "channel", channel })),
+  ];
+  const combinedItems = everyItem.filter((item) => !hiddenItems.includes(itemKey(item)));
+  const totalUnread = combinedItems.reduce((sum, item) => sum + itemUnread(item), 0);
   // Tiles keep their places, so they are not sorted by time.
-  const tiles = useMemo(
-    () =>
-      combinedItems.toSorted(
-        (left, right) =>
-          Number(itemPinned(right)) - Number(itemPinned(left)) ||
-          itemName(left).localeCompare(itemName(right)),
-      ),
-    [combinedItems],
+  const tiles = combinedItems.toSorted(
+    (left, right) =>
+      Number(itemPinned(right)) - Number(itemPinned(left)) ||
+      itemName(left).localeCompare(itemName(right)),
   );
   const [tilesWidth, setTilesWidth] = useState(0);
-  const tilesRef = useCallback((element: HTMLDivElement | null) => {
+  const tilesRef = (element: HTMLDivElement | null) => {
     if (!element) return;
-    const syncWidth = () =>
-      setTilesWidth((current) =>
-        current === element.clientWidth ? current : element.clientWidth,
-      );
+    const syncWidth = () => setTilesWidth(element.clientWidth);
     syncWidth();
     return observeResize(element, syncWidth);
-  }, []);
-  const rowSizes = useMemo(() => tileRowSizes(tiles.length, tilesWidth), [tiles.length, tilesWidth]);
-  const allItems = useMemo(
-    () =>
-      (filter === "unread" ? combinedItems.filter((item) => itemUnread(item) > 0) : combinedItems).toSorted(
-        (left, right) => itemTime(right).localeCompare(itemTime(left)),
-      ),
-    [combinedItems, filter],
-  );
+  };
+  const rowSizes = tileRowSizes(tiles.length, tilesWidth);
+  const allItems = (
+    filter === "unread" ? combinedItems.filter((item) => itemUnread(item) > 0) : combinedItems
+  ).toSorted((left, right) => itemTime(right).localeCompare(itemTime(left)));
 
-  const { pinnedItems, folderGroups, unfiledItems } = useMemo(() => {
-    const folderIds = new Set(snapshot.folders.map((folder) => folder.id));
-    const pinned = allItems.filter((item) => itemPinned(item));
-    const groups = snapshot.folders
-      .map((folder) => ({
-        folder,
-        items: allItems.filter((item) => !itemPinned(item) && itemFolderId(item) === folder.id),
-      }))
-      .filter((group) => filter === "all" || group.items.length > 0);
-    const unfiled = allItems.filter((item) => {
-      if (itemPinned(item)) return false;
-      const folderId = itemFolderId(item);
-      return !folderId || !folderIds.has(folderId);
-    });
-    return { pinnedItems: pinned, folderGroups: groups, unfiledItems: unfiled };
-  }, [allItems, filter, snapshot.folders]);
+  const folderIds = new Set(snapshot.folders.map((folder) => folder.id));
+  const visibleAgentIdsKey = visibleSidebarAgentIds(
+    allItems.map((item) => ({
+      kind: item.kind,
+      id: item.kind === "agent" ? item.agent.id : item.channel.id,
+      pinned: itemPinned(item),
+      folderId: itemFolderId(item),
+    })),
+    folderIds,
+    collapsedFolders,
+  )
+    .sort()
+    .join(",");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the OpenBot bridge to load threads for expanded bots the sidebar shows
+  useEffect(() => {
+    if (
+      !bridge ||
+      hidden ||
+      collapsed ||
+      layout !== "list" ||
+      snapshot.status !== "ready" ||
+      !snapshot.threadsSupported ||
+      !snapshot.online
+    ) {
+      return;
+    }
+    const visible = new Set(visibleAgentIdsKey ? visibleAgentIdsKey.split(",") : []);
+    for (const agentId of expandedAgents) {
+      if (!visible.has(agentId)) continue;
+      const threads = snapshot.agentThreads[agentId];
+      if (threads && threads.status !== "reloading") continue;
+      void bridge.loadAgentThreads(agentId);
+    }
+  }, [
+    bridge,
+    hidden,
+    collapsed,
+    layout,
+    snapshot.status,
+    snapshot.threadsSupported,
+    snapshot.online,
+    snapshot.agentThreads,
+    expandedAgents,
+    visibleAgentIdsKey,
+  ]);
+
+  const pinnedItems = allItems.filter((item) => itemPinned(item));
+  const folderGroups = snapshot.folders
+    .map((folder) => ({
+      folder,
+      items: allItems.filter((item) => !itemPinned(item) && itemFolderId(item) === folder.id),
+    }))
+    .filter((group) => filter === "all" || group.items.length > 0);
+  const unfiledItems = allItems.filter((item) => {
+    if (itemPinned(item)) return false;
+    const folderId = itemFolderId(item);
+    return !folderId || !folderIds.has(folderId);
+  });
 
   if (hidden) return null;
 
@@ -545,6 +937,11 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
     goOpenBot({ kind: "agent", id: agentId });
   };
 
+  const openThread = (agentId: string, taskId: string) => {
+    bridge?.openAgent(agentId, taskId);
+    goOpenBot({ kind: "agent", id: agentId, task: taskId });
+  };
+
   const openChannel = (channelId: string) => {
     if (isUtilityRoute) void bridge?.prefetchChannel?.(channelId);
     else bridge?.openChannel(channelId);
@@ -562,22 +959,22 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const renderItem = (item: SidebarItem) => {
     if (item.kind === "agent") {
       const { agent } = item;
-      const working = agent.status === "working";
+      const activeAgent = activeAgentId === agent.id;
       return (
-        <OpenBotSidebarRow
+        <OpenBotAgentRow
           key={`agent:${agent.id}`}
-          icon={<OpenBotAvatar agent={agent} size={38} />}
-          name={agent.name}
-          subtitle={
-            working
-              ? gt`Working…`
-              : stripPreviewMarkdown(agent.preview) || (agent.title ?? "").trim()
-          }
-          updatedAt={agent.updatedAt}
-          unreadCount={agent.unreadCount}
-          active={activeAgentId === agent.id}
-          needsAttention={agent.pendingPromptCount > 0 || working}
-          onOpen={() => openAgent(agent.id)}
+          agent={agent}
+          bridge={bridge}
+          activeAgent={activeAgent}
+          activeThreadId={activeAgent ? activeThreadId : null}
+          threadsSupported={snapshot.threadsSupported}
+          expanded={expandedAgents.has(agent.id)}
+          threads={snapshot.agentThreads[agent.id]}
+          online={snapshot.online}
+          offline={snapshot.offline}
+          onToggleExpanded={() => toggleExpanded(agent.id)}
+          onOpenAgent={() => openAgent(agent.id)}
+          onOpenThread={(taskId) => openThread(agent.id, taskId)}
           onPrefetch={() => prefetchAgent(agent.id)}
         />
       );
@@ -587,7 +984,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
     return (
       <OpenBotSidebarRow
         key={`channel:${channel.id}`}
-        icon={<ChannelIcon />}
+        icon={<OpenBotChannelIcon channel={channel} size={38} fallback={<ChannelIcon />} />}
         name={channel.name}
         subtitle={working ? gt`Working…` : stripPreviewMarkdown(channel.preview)}
         updatedAt={channel.updatedAt}

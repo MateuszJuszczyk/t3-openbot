@@ -24,7 +24,12 @@ try {
         body: '<button>Outside</button><div id="mount" style="height:800px"></div>',
       });
     }
-    if (pathname === "/openbot-embed.mjs" || pathname === "/openbot-embed.css") {
+    if (
+      pathname === "/openbot-embed.mjs" ||
+      pathname === "/openbot-embed.css" ||
+      pathname.startsWith("/chunks/") ||
+      pathname.startsWith("/assets/")
+    ) {
       return route.fulfill({
         path: NodePath.join(import.meta.dirname, "../dist/assets/vendor", pathname),
       });
