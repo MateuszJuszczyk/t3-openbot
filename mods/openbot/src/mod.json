@@ -1,0 +1,10 @@
+{
+  "api": 1,
+  "title": "T3 OpenBot",
+  "icon": "bot",
+  "version": "1.0.0",
+  "forge": ">=0.2",
+  "places": { "top": "tiles.html", "page": "page.html", "panel": "page.html" },
+  "server": "server.js",
+  "uses": ["threads", "open-thread", "open-link"]
+}
