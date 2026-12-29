@@ -131,16 +131,29 @@ export function mountOpenBotAvatar(
 ): { dispose(): void } {
   const controller = options.bridge as BridgeController;
   return mountPlush(container, options.size ?? 32, () => {
-    const [rev, setRev] = createSignal(0);
-    const unsub = controller.subscribe(() => setRev((v) => v + 1));
-    onCleanup(unsub);
-    return () => {
-      void rev();
+    const readLook = (): { key: string; look: AvatarLook } | null => {
       const ws = controller.getWorkspace();
       const agent = ws?.state.agents.find((entry) => entry.id === options.agentId);
       if (!ws || !agent) return null;
-      return avatarAgent(agent, ws.state);
+      const look = avatarAgent(agent, ws.state);
+      const key = `${look.avatarSeed ?? ""}|${look.avatarHue ?? ""}|${look.avatarColor ?? ""}|${look.avatarUrl ?? ""}`;
+      return { key, look };
     };
+    let lastAgents = controller.getSnapshot().agents;
+    let last = readLook();
+    const [look, setLook] = createSignal<AvatarLook | null>(last?.look ?? null);
+    const unsub = controller.subscribe(() => {
+      const agents = controller.getSnapshot().agents;
+      if (agents === lastAgents && last !== null) return;
+      lastAgents = agents;
+      const next = readLook();
+      if ((next?.key ?? null) !== (last?.key ?? null)) {
+        last = next;
+        setLook(next?.look ?? null);
+      }
+    });
+    onCleanup(unsub);
+    return look;
   });
 }
 

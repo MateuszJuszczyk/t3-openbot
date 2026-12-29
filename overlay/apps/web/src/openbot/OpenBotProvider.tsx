@@ -1,7 +1,9 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
   type ReactNode,
@@ -89,13 +91,25 @@ function loadErrorSnapshot(error: string): OpenBotSnapshot {
   return cachedLoadErrorSnapshot;
 }
 
-export function OpenBotProvider({ children }: { readonly children: ReactNode }) {
-  const [bridge, setBridge] = useState<OpenBotBridge | null>(null);
-  const [loading, setLoading] = useState(true);
+export function OpenBotProvider({
+  children,
+  bridge: providedBridge,
+}: {
+  readonly children: ReactNode;
+  readonly bridge?: OpenBotBridge;
+}) {
+  const [bridge, setBridge] = useState<OpenBotBridge | null>(providedBridge ?? null);
+  const [loading, setLoading] = useState(!providedBridge);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads the OpenBot embed bundle once at app startup
   useEffect(() => {
+    if (providedBridge) {
+      setBridge(providedBridge);
+      setLoading(false);
+      setLoadError(null);
+      return;
+    }
     let disposed = false;
     let activeBridge: OpenBotBridge | null = null;
     void (async () => {
@@ -123,7 +137,7 @@ export function OpenBotProvider({ children }: { readonly children: ReactNode }) 
       disposed = true;
       if (activeBridge) activeBridge.dispose();
     };
-  }, []);
+  }, [providedBridge]);
 
   const contextValue: OpenBotContextValue = {
     bridge,
@@ -140,8 +154,12 @@ export function useOpenBot(): OpenBotContextValue {
 
 export function useOpenBotSnapshot(): OpenBotSnapshot {
   const { bridge, loading, loadError } = useOpenBot();
+  const subscribe = useCallback(
+    (listener: () => void) => (bridge ? bridge.subscribe(listener) : () => undefined),
+    [bridge],
+  );
   return useSyncExternalStore(
-    (listener) => (bridge ? bridge.subscribe(listener) : () => undefined),
+    subscribe,
     () => {
       if (loadError) return loadErrorSnapshot(loadError);
       if (loading || !bridge) return LOADING_SNAPSHOT;
@@ -149,6 +167,90 @@ export function useOpenBotSnapshot(): OpenBotSnapshot {
     },
     () => LOADING_SNAPSHOT,
   );
+}
+
+/**
+ * Subscribes only to the selected slice of `OpenBotSnapshot`.
+ * Components using this do not re-render when unrelated slices (such as `activeChat` deltas) change.
+ */
+export function useOpenBotSelector<T>(
+  select: (snapshot: OpenBotSnapshot) => T,
+  isEqual: (left: T, right: T) => boolean = Object.is,
+): T {
+  const { bridge, loading, loadError } = useOpenBot();
+  const subscribe = useCallback(
+    (listener: () => void) => (bridge ? bridge.subscribe(listener) : () => undefined),
+    [bridge],
+  );
+  const getSnapshot = useMemo(() => {
+    let hasValue = false;
+    let prevRaw: OpenBotSnapshot | null = null;
+    let prevSelected!: T;
+    return () => {
+      const raw = loadError
+        ? loadErrorSnapshot(loadError)
+        : loading || !bridge
+          ? LOADING_SNAPSHOT
+          : bridge.getSnapshot();
+      if (hasValue && raw === prevRaw) return prevSelected;
+      const next = select(raw);
+      if (hasValue && isEqual(prevSelected, next)) {
+        prevRaw = raw;
+        return prevSelected;
+      }
+      hasValue = true;
+      prevRaw = raw;
+      prevSelected = next;
+      return next;
+    };
+  }, [bridge, loading, loadError, select, isEqual]);
+  const getServerSnapshot = useMemo(() => () => select(LOADING_SNAPSHOT), [select]);
+  return useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+}
+
+export interface OpenBotSidebarSnapshot {
+  readonly status: OpenBotSnapshot["status"];
+  readonly error: OpenBotSnapshot["error"];
+  readonly offline: OpenBotSnapshot["offline"];
+  readonly activeHostName: OpenBotSnapshot["activeHostName"];
+  readonly folders: OpenBotSnapshot["folders"];
+  readonly agents: OpenBotSnapshot["agents"];
+  readonly channels: OpenBotSnapshot["channels"];
+  readonly capabilities: OpenBotSnapshot["capabilities"];
+}
+
+function selectSidebarSnapshot(snapshot: OpenBotSnapshot): OpenBotSidebarSnapshot {
+  return {
+    status: snapshot.status,
+    error: snapshot.error,
+    offline: snapshot.offline,
+    activeHostName: snapshot.activeHostName,
+    folders: snapshot.folders,
+    agents: snapshot.agents,
+    channels: snapshot.channels,
+    capabilities: snapshot.capabilities,
+  };
+}
+
+function sameSidebarSnapshot(
+  left: OpenBotSidebarSnapshot,
+  right: OpenBotSidebarSnapshot,
+): boolean {
+  return (
+    left.status === right.status &&
+    left.error === right.error &&
+    left.offline === right.offline &&
+    left.activeHostName === right.activeHostName &&
+    left.folders === right.folders &&
+    left.agents === right.agents &&
+    left.channels === right.channels &&
+    left.capabilities === right.capabilities
+  );
+}
+
+/** Sidebar-only subscription: ignores active chat opens, streaming deltas, models and change counters. */
+export function useOpenBotSidebarSnapshot(): OpenBotSidebarSnapshot {
+  return useOpenBotSelector(selectSidebarSnapshot, sameSidebarSnapshot);
 }
 
 export function useOpenBotBridge(): OpenBotBridge | null {

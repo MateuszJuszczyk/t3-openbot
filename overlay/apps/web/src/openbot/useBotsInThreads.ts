@@ -11,7 +11,8 @@ import { useUpdateEnvironmentSettings } from "../hooks/useSettings";
 import { randomUUID } from "../lib/utils";
 import { localEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { serverEnvironment } from "../state/server";
-import { openBotConnectorUrl, useOpenBotBridge, useOpenBotSnapshot } from "./OpenBotProvider";
+import { openBotConnectorUrl, useOpenBotBridge, useOpenBotSelector } from "./OpenBotProvider";
+import type { OpenBotSnapshot } from "./openbot-api.types";
 import { type OpenBotMention, openBotMentions, openBotMentionsAtom } from "./openBotMentions";
 import { linkBotRelay } from "./openBotRelay";
 
@@ -102,10 +103,20 @@ const sameBots = (left: readonly OpenBotMention[], right: readonly OpenBotMentio
     );
   });
 
+const selectThreadLinkState = (snapshot: OpenBotSnapshot) => ({
+  status: snapshot.status,
+  agents: snapshot.agents,
+});
+
+const sameThreadLinkState = (
+  left: { readonly status: OpenBotSnapshot["status"]; readonly agents: OpenBotSnapshot["agents"] },
+  right: { readonly status: OpenBotSnapshot["status"]; readonly agents: OpenBotSnapshot["agents"] },
+) => left.status === right.status && left.agents === right.agents;
+
 /** Answers agents' calls and feeds the composer's `@` list while the app is open. */
 export function OpenBotThreadLink() {
   const bridge = useOpenBotBridge();
-  const { status, agents } = useOpenBotSnapshot();
+  const { status, agents } = useOpenBotSelector(selectThreadLinkState, sameThreadLinkState);
   const { environmentId, token, enabled } = useRelay();
   const { untouched, setEnabled } = useBotsInThreads();
   const turnOn = useEffectEvent(() => setEnabled(true));

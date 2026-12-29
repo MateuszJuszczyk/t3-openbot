@@ -11,10 +11,16 @@ import { openbotSearchFromUrl } from "~/routes/_chat.openbot";
 import { SidebarInset } from "~/components/ui/sidebar";
 import { OpenBotWorkspaceView } from "~/openbot/OpenBotWorkspaceView";
 
-/** Keeps an error in the bots from taking the whole app down. */
+/** Keeps an error in the bots from taking the whole app down, resetting on navigation without remounting. */
 class Guard extends Component {
-  state = { error: null };
+  state = { error: null, resetKey: undefined };
   static getDerivedStateFromError(error) { return { error }; }
+  static getDerivedStateFromProps(props, state) {
+    if (props.resetKey !== state.resetKey) {
+      return state.error ? { error: null, resetKey: props.resetKey } : { resetKey: props.resetKey };
+    }
+    return null;
+  }
   componentDidCatch(error) { console.error("OpenBot add-on", error); }
   render() {
     if (!this.state.error) return this.props.children;
@@ -41,5 +47,6 @@ export const mentionsAtom = openBotMentionsAtom;
 
 export function Page({ search: raw }) {
   const search = openbotSearchFromUrl(raw);
-  return <SidebarInset className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden"><Guard key={JSON.stringify(search)}><OpenBotWorkspaceView search={search} /></Guard></SidebarInset>;
+  const resetKey = `${search.view ?? ""}|${search.kind ?? ""}|${search.id ?? ""}|${search.task ?? ""}|${search.tab ?? ""}`;
+  return <SidebarInset className="flex h-dvh min-w-0 flex-1 flex-col overflow-hidden"><Guard resetKey={resetKey}><OpenBotWorkspaceView search={search} /></Guard></SidebarInset>;
 }

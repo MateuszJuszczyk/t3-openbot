@@ -9,7 +9,8 @@ import {
   XCircleIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { OpenBotHistory, rememberPosition } from "./OpenBotHistory";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 
 import { ScrollToEndButton } from "../components/chat/TimelineOverlays";
@@ -21,7 +22,10 @@ import { cn } from "../lib/utils";
 import { formatShortTimestamp } from "../timestampFormat";
 import { OpenBotAvatar } from "./OpenBotAvatar";
 import { OpenBotComposer } from "./OpenBotComposer";
-import { OpenBotAssistantMessage, OpenBotUserMessage } from "./OpenBotMessage";
+import {
+  OpenBotAssistantMessage as AssistantMessage,
+  OpenBotUserMessage as UserMessage,
+} from "./OpenBotMessage";
 import { showOpenBotError } from "./OpenBotPanel";
 import { OpenBotQuestionCard } from "./OpenBotQuestionCard";
 import { OpenBotApprovalCard, OpenBotQueueStrip, OpenBotTakeoverCard } from "./OpenBotRequests";
@@ -130,14 +134,20 @@ function RoutineLifecycleRow({
   );
 }
 
+const OpenBotAssistantMessage = memo(AssistantMessage);
+const OpenBotUserMessage = memo(UserMessage);
+
 export function OpenBotChatView(props: OpenBotChatViewProps) {
   const { snapshot, mode } = props;
   const chat = mode === "agent" ? snapshot.activeChat : null;
   const channel = mode === "channel" ? snapshot.activeChannel : null;
   if (!chat && !channel) return null;
-  const conversationKey = chat
-    ? `agent:${chat.agentId}:${chat.draftThread ? "new" : (chat.taskId ?? "main")}`
-    : `channel:${channel?.channelId}`;
+  const conversationKey = JSON.stringify([
+    snapshot.activeHostId,
+    chat
+      ? `agent:${chat.agentId}:${chat.draftThread ? "new" : (chat.taskId ?? "main")}`
+      : `channel:${channel?.channelId}`,
+  ]);
   // Keyed, so scroll position, draft and attachments belong to one conversation.
   return <Conversation key={conversationKey} {...props} conversationKey={conversationKey} />;
 }
@@ -151,8 +161,9 @@ function Conversation({
 }: OpenBotChatViewProps & { readonly conversationKey: string }) {
   const gt = useGT();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const atEndRef = useRef(true);
-  const [atEnd, setAtEnd] = useState(true);
+  const [position] = useState(() => rememberPosition(conversationKey));
+  const atEndRef = useRef(position.top < 0 || messageId !== null);
+  const [atEnd, setAtEnd] = useState(position.top < 0 || messageId !== null);
 
   const chat = mode === "agent" ? snapshot.activeChat : null;
   const channel = mode === "channel" ? snapshot.activeChannel : null;
@@ -163,6 +174,7 @@ function Conversation({
 
   const messages = chat?.messages ?? channel?.messages ?? [];
   const timeline = buildOpenBotTimeline(messages, chat?.routineRunErrors ?? {});
+  const agentsById = new Map(snapshot.agents.map((agent) => [agent.id, agent]));
   const status = chat?.status ?? channel?.status ?? "loading";
   const sending = chat?.sending ?? channel?.sending ?? false;
   const error = chat?.error ?? channel?.error ?? null;
@@ -220,6 +232,13 @@ function Conversation({
   };
 
   const messageCount = messages.length;
+  const hasHistory = timeline.length > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restore the scroll container when history arrives
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !hasHistory || messageId !== null) return;
+    el.scrollTop = position.top < 0 ? el.scrollHeight : position.top;
+  }, [hasHistory, position, messageId]);
   const jumpedToRef = useRef<string | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scrolls the DOM to the linked message once it is rendered
   useEffect(() => {
@@ -249,6 +268,7 @@ function Conversation({
     const element = scrollRef.current;
     if (!element) return;
     const next = element.scrollHeight - element.scrollTop - element.clientHeight <= AT_END_PX;
+    if (hasHistory) position.save(next ? -1 : element.scrollTop);
     atEndRef.current = next;
     setAtEnd(next);
   };
@@ -313,48 +333,50 @@ function Conversation({
               </div>
             ) : null}
 
-            {timeline.map((item) => {
-              switch (item.kind) {
-                case "time-divider":
-                  return <TimeDivider key={item.key} item={item} />;
-                case "routine-run":
-                  return <RoutineRunMarkerRow key={item.key} item={item} />;
-                case "routine-lifecycle":
-                  return <RoutineLifecycleRow key={item.key} item={item} />;
-                case "system-notice":
-                  return (
-                    <div
-                      key={item.key}
-                      className={cn(
-                        "pb-4 text-center text-xs wrap-anywhere",
-                        item.tone === "error" ? "text-destructive" : "text-muted-foreground",
-                      )}
-                    >
-                      {item.text || gt`Context reset`}
-                    </div>
-                  );
-                case "message":
-                  return item.message.author === "user" ? (
-                    <OpenBotUserMessage
-                      key={item.key}
-                      message={item.message}
-                      bridge={bridge}
-                      actions={messageActions}
-                    />
-                  ) : (
-                    <OpenBotAssistantMessage
-                      key={item.key}
-                      message={item.message}
-                      actions={messageActions}
-                      bridge={bridge}
-                      authorAgent={
-                        snapshot.agents.find((entry) => entry.id === item.message.authorAgentId) ??
-                        null
-                      }
-                    />
-                  );
-              }
-            })}
+            <OpenBotHistory
+              items={timeline}
+              position={position}
+              target={messageId}
+              render={(item) => {
+                switch (item.kind) {
+                  case "time-divider":
+                    return <TimeDivider key={item.key} item={item} />;
+                  case "routine-run":
+                    return <RoutineRunMarkerRow key={item.key} item={item} />;
+                  case "routine-lifecycle":
+                    return <RoutineLifecycleRow key={item.key} item={item} />;
+                  case "system-notice":
+                    return (
+                      <div
+                        key={item.key}
+                        className={cn(
+                          "pb-4 text-center text-xs wrap-anywhere",
+                          item.tone === "error" ? "text-destructive" : "text-muted-foreground",
+                        )}
+                      >
+                        {item.text || gt`Context reset`}
+                      </div>
+                    );
+                  case "message":
+                    return item.message.author === "user" ? (
+                      <OpenBotUserMessage
+                        key={item.key}
+                        message={item.message}
+                        bridge={bridge}
+                        actions={messageActions}
+                      />
+                    ) : (
+                      <OpenBotAssistantMessage
+                        key={item.key}
+                        message={item.message}
+                        actions={messageActions}
+                        bridge={bridge}
+                        authorAgent={agentsById.get(item.message.authorAgentId ?? "") ?? null}
+                      />
+                    );
+                }
+              }}
+            />
 
             {working && !waiting ? (
               <div

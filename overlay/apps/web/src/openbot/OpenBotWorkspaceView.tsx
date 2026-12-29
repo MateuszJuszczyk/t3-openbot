@@ -1,5 +1,6 @@
 /* oxlint-disable t3code/no-unreasoned-state-sync -- OpenBot runs in an external Solid store; this view bridges URL search params and optional Shadow DOM settings screens. */
 /* oxlint-disable react/exhaustive-effect-dependencies -- embed mounts once per bridge/mode; theme is updated via setColorScheme */
+import { shortcutDrag } from "./sidebarShortcuts";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
 import {
@@ -117,9 +118,15 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     "|",
   );
   const lastSearchKey = useRef("");
+  const currentTargetRef = useRef<{
+    readonly kind: "agent" | "channel";
+    readonly id: string;
+    readonly taskId?: string | null;
+  } | null>(null);
+  const enteredShadowKeyRef = useRef<string | null>(null);
 
   const { status } = snapshot;
-  const showSignIn = status === "signed_out" || status === "proxy_offline";
+  const isLiveReady = status === "ready" && !snapshot.offline;
   const settingsPage =
     search.view === "settings" && status === "ready"
       ? search.id === "server"
@@ -145,7 +152,25 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
   const chat = mode === "agent" ? snapshot.activeChat : null;
   const agent = snapshot.agents.find((entry) => entry.id === search.id) ?? null;
   const channel = snapshot.channels.find((entry) => entry.id === search.id) ?? null;
-  const conversationOpen = mode === "agent" ? chat !== null : snapshot.activeChannel !== null;
+  const chatMatches =
+    mode === "agent" &&
+    chat !== null &&
+    chat.agentId === search.id &&
+    (chat.draftThread || chat.taskId === (search.task ?? null));
+  const channelMatches =
+    mode === "channel" &&
+    snapshot.activeChannel !== null &&
+    snapshot.activeChannel.channelId === search.id;
+  const conversationOpen = mode === "agent" ? chatMatches : channelMatches;
+  const hasOfflinePreview =
+    Boolean(search.id) &&
+    !isUtilityView &&
+    !appView &&
+    conversationOpen &&
+    status !== "signed_out" &&
+    !isLiveReady;
+  const showSignIn =
+    status === "signed_out" || (status === "proxy_offline" && !hasOfflinePreview);
   const owner: OpenBotOwner | null =
     !isUtilityView && !appView && status === "ready" && (agent ?? channel) && search.id
       ? { kind: mode, id: search.id }
@@ -170,8 +195,21 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
   const tab = owner && search.tab && tabs.includes(search.tab) ? search.tab : "chat";
   const goHome = () => void navigate({ to: "/openbot", search: {} });
 
+  const searchConversationTarget =
+    !isUtilityView && !appView && search.id
+      ? search.kind === "channel"
+        ? ({ kind: "channel", id: search.id } as const)
+        : search.kind === "agent"
+          ? ({ kind: "agent", id: search.id, taskId: search.task ?? null } as const)
+          : null
+      : null;
+  const conversationNeedsSync =
+    searchConversationTarget !== null && !conversationOpen && status !== "signed_out";
+
   useEffect(() => {
-    if (!bridge || lastSearchKey.current === searchKey) return;
+    currentTargetRef.current = searchConversationTarget;
+    if (!bridge) return;
+    if (lastSearchKey.current === searchKey && !conversationNeedsSync) return;
     lastSearchKey.current = searchKey;
     if (search.view === "sign-in") bridge.openSignIn();
     else if (search.view === "settings" && search.id === "app") bridge.openSettings();
@@ -181,21 +219,41 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     else if (search.kind === "channel" && search.id) bridge.openChannel(search.id);
     else if (search.kind === "agent" && search.id) bridge.openAgent(search.id, search.task ?? null);
     else bridge.closeConversation();
-  }, [bridge, search, searchKey]);
+  }, [bridge, conversationNeedsSync, search, searchConversationTarget, searchKey]);
 
   // Leaving OpenBot stops following the chat; otherwise its new replies would be marked as read unseen.
+  // Passing the last owned target ensures a delayed unmount cannot close a newly clicked conversation.
   useEffect(
     () => () => {
       lastSearchKey.current = "";
-      bridge?.closeConversation();
+      enteredShadowKeyRef.current = null;
+      bridge?.closeConversation(currentTargetRef.current ?? undefined);
     },
     [bridge],
   );
 
   // Closing one of OpenBot's own screens (settings, new agent) returns to T3 Code's chat view.
   useEffect(() => {
-    if (!bridge || !showShadowUtility || status !== "ready") return;
+    if (!bridge || !showShadowUtility || status !== "ready") {
+      enteredShadowKeyRef.current = null;
+      return;
+    }
     const view = bridge.getSnapshot().activeView;
+    const expectedKind =
+      search.view === "settings"
+        ? "settings"
+        : search.view === "new-agent"
+          ? "new-agent"
+          : search.view === "new-channel"
+            ? "new-channel"
+            : search.view === "agent-settings"
+              ? "agent-settings"
+              : null;
+    if (expectedKind && view.kind === expectedKind) {
+      enteredShadowKeyRef.current = searchKey;
+      return;
+    }
+    if (enteredShadowKeyRef.current !== searchKey) return;
     if (view.kind === "agent") {
       void navigate({
         to: "/openbot",
@@ -215,7 +273,7 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
     } else if (view.kind === "home") {
       void navigate({ to: "/openbot", search: {}, replace: true });
     }
-  }, [bridge, showShadowUtility, navigate, snapshot.activeView, status]);
+  }, [bridge, showShadowUtility, navigate, search.view, searchKey, snapshot.activeView, status]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -358,6 +416,9 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
             {capabilities?.search ? <OpenBotSearch bridge={bridge} snapshot={snapshot} /> : null}
           </span>
         ) : null}
+        {!isLiveReady && status !== "signed_out" && status !== "empty" ? (
+          <ConnectionBadge bridge={bridge} snapshot={snapshot} />
+        ) : null}
         {status === "loading" || showSignIn ? null : (
           <OpenBotMenu
             bridge={bridge}
@@ -376,6 +437,16 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
           bridge={bridge}
           page={settingsPage}
         />
+      ) : hasOfflinePreview && tab === "chat" ? (
+        <>
+          <ConnectionBanner bridge={bridge} snapshot={snapshot} />
+          <OpenBotChatView
+            bridge={null}
+            snapshot={snapshot}
+            mode={mode}
+            messageId={search.message ?? null}
+          />
+        </>
       ) : status === "failed" ? (
         <CenteredNotice>
           <p className="text-base font-medium text-foreground">
@@ -395,6 +466,12 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
               ? gt`Connecting to ${{ name: snapshot.activeHostName }}…`
               : gt`Connecting to OpenBot…`}
           </span>
+          {bridge ? (
+            <Button type="button" size="xs" variant="outline" onClick={() => void bridge.retry()}>
+              <RefreshCwIcon />
+              <T>Try again</T>
+            </Button>
+          ) : null}
         </CenteredNotice>
       ) : bridge && appView ? (
         <AppView
@@ -418,6 +495,13 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
           mode={mode}
           messageId={search.message ?? null}
         />
+      ) : search.id ? (
+        <CenteredNotice>
+          <span className="flex items-center gap-2">
+            <Spinner size="sm" />
+            <T>Loading conversation…</T>
+          </span>
+        </CenteredNotice>
       ) : bridge && !search.id ? (
         <OpenBotHome bridge={bridge} snapshot={snapshot} />
       ) : null}
@@ -525,6 +609,99 @@ function TabPanel({
   }
 }
 
+function ConnectionBadge({
+  bridge,
+  snapshot,
+}: {
+  readonly bridge: OpenBotBridge | null;
+  readonly snapshot: OpenBotSnapshot;
+}) {
+  const gt = useGT();
+  const isError = snapshot.status === "failed" || snapshot.status === "proxy_offline";
+  const label =
+    snapshot.status === "proxy_offline"
+      ? gt`Connector offline`
+      : snapshot.status === "failed"
+        ? gt`Disconnected`
+        : snapshot.offline
+          ? gt`Reconnecting…`
+          : gt`Connecting…`;
+  return (
+    <span
+      role="status"
+      className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground"
+    >
+      <span
+        aria-hidden
+        className={cn(
+          "size-1.5 shrink-0 rounded-full",
+          isError ? "bg-destructive" : "bg-warning animate-pulse",
+        )}
+      />
+      <span>{label}</span>
+      {bridge && (isError || snapshot.offline) ? (
+        <button
+          type="button"
+          onClick={() => void bridge.retry()}
+          aria-label={gt`Retry connection`}
+          className="inline-flex cursor-pointer items-center rounded-sm text-foreground/80 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <RefreshCwIcon className="size-3" />
+        </button>
+      ) : null}
+    </span>
+  );
+}
+
+function ConnectionBanner({
+  bridge,
+  snapshot,
+}: {
+  readonly bridge: OpenBotBridge | null;
+  readonly snapshot: OpenBotSnapshot;
+}) {
+  const gt = useGT();
+  const isError = snapshot.status === "failed" || snapshot.status === "proxy_offline";
+  const message =
+    snapshot.status === "proxy_offline"
+      ? gt`OpenBot connector is offline — showing cached messages.`
+      : snapshot.status === "failed"
+        ? snapshot.error
+          ? gt`Offline (${{ error: snapshot.error }}) — showing cached messages.`
+          : gt`Could not connect to OpenBot — showing cached messages.`
+        : snapshot.activeHostName
+          ? gt`Reconnecting to ${{ name: snapshot.activeHostName }} — showing cached messages…`
+          : gt`Connecting to OpenBot — showing cached messages…`;
+  return (
+    <div
+      role={isError ? "alert" : "status"}
+      className={cn(
+        "flex shrink-0 items-center justify-between gap-3 border-b px-4 py-1.5 text-xs",
+        isError
+          ? "border-destructive/30 bg-destructive/8 text-destructive"
+          : "border-border/70 bg-muted/40 text-muted-foreground",
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-2">
+        <span
+          aria-hidden
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            isError ? "bg-destructive" : "bg-warning animate-pulse",
+          )}
+        />
+        <span className="truncate">{message}</span>
+      </span>
+      {bridge ? (
+        <Button type="button" size="xs" variant="outline" onClick={() => void bridge.retry()}>
+          <RefreshCwIcon />
+          <T>Try again</T>
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 function CenteredNotice({ children }: { readonly children: ReactNode }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm text-muted-foreground">
@@ -545,6 +722,10 @@ function ThreadMenu({
   const gt = useGT();
   const [renaming, setRenaming] = useState(false);
   const navigate = useNavigate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const host = useOpenBotSnapshot().activeHostId;
+  const threadDrag = (id: string, title: string) =>
+    shortcutDrag(host, { id, title, agentId: chat.agentId });
   const threads = chat.threads ?? [];
   const current = threads.find((thread) => thread.id === chat.taskId);
   const open = (taskId: string | null) => {
@@ -584,7 +765,7 @@ function ThreadMenu({
       : (current?.title ?? gt`Thread`);
   return (
     <>
-      <Menu>
+      <Menu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
         <MenuTrigger
           render={
             <button
@@ -593,7 +774,23 @@ function ThreadMenu({
             />
           }
         >
-          <span className="min-w-0 truncate">{label}</span>
+          <span
+            {...(current ? threadDrag(current.id, label) : {})}
+            // Base UI opens on mouse down, before a native drag can start.
+            onMouseDown={current ? (event) => event.stopPropagation() : undefined}
+            onClick={
+              current
+                ? (event) => {
+                    event.stopPropagation();
+                    setMenuOpen((value) => !value);
+                  }
+                : undefined
+            }
+            aria-description={current ? gt`Drag to the OpenBot sidebar` : undefined}
+            className={cn("min-w-0 truncate", current && "cursor-grab")}
+          >
+            {label}
+          </span>
           <ChevronDownIcon className="size-3.5 shrink-0" />
         </MenuTrigger>
         <MenuPopup align="start" className="w-72">
@@ -610,7 +807,15 @@ function ThreadMenu({
             <MenuGroup>
               <MenuGroupLabel>{gt`Threads`}</MenuGroupLabel>
               {threads.slice(0, MAX_MENU_THREADS).map((thread) => (
-                <MenuItem key={thread.id} onClick={() => open(thread.id)}>
+                <MenuItem
+                  {...threadDrag(thread.id, thread.title)}
+                  onDragEnd={() => {
+                    threadDrag(thread.id, thread.title).onDragEnd();
+                    setMenuOpen(false);
+                  }}
+                  key={thread.id}
+                  onClick={() => open(thread.id)}
+                >
                   <span className="min-w-0 flex-1 truncate">{thread.title}</span>
                   {thread.working ? <Spinner size="sm" aria-label={gt`Working`} /> : null}
                   {thread.id === chat.taskId ? <CheckIcon /> : null}

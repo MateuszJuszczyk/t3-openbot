@@ -210,7 +210,7 @@ export function buildOpenBotTimeline(
       continue;
     }
 
-    if (message.author === "user" && !message.text.trim()) continue;
+    if (message.author === "user" && !message.text.trim() && !message.attachments?.length) continue;
     raw.push({ kind: "message", key: message.id, timestamp: message.createdAt, message });
   }
 

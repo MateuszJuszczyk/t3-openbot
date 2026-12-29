@@ -1,7 +1,18 @@
+import { useOpenBotData } from "./useOpenBotData";
+import {
+  shortcutDrag,
+  Shortcuts,
+  emptyShortcuts,
+  shortcutKey,
+  draggedShortcut,
+} from "./sidebarShortcuts";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import {
+  GripVerticalIcon,
   BotIcon,
+  MessageSquareIcon,
+  XIcon,
   CalendarClockIcon,
   LayoutDashboardIcon,
   MailIcon,
@@ -13,7 +24,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -36,7 +47,7 @@ import {
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../components/ui/preview-card";
 import { SidebarGroup } from "../components/ui/sidebar";
 import { OpenBotAvatar } from "./OpenBotAvatar";
-import { useOpenBotBridge, useOpenBotSnapshot } from "./OpenBotProvider";
+import { useOpenBotBridge, useOpenBotSelector, useOpenBotSidebarSnapshot } from "./OpenBotProvider";
 import type {
   OpenBotAgentSummary,
   OpenBotChannelSummary,
@@ -51,6 +62,7 @@ const COLLAPSED_FOLDERS_KEY = "t3-openbot:collapsed-folders";
 const HIDDEN_ITEMS_KEY = "t3-openbot:hidden-items";
 const LAYOUT_KEY = "t3-openbot:sidebar-layout";
 const TILE_NAMES_KEY = "t3-openbot:tile-names";
+const HOVER_PREFETCH_DELAY_MS = 60;
 
 const HiddenItems = Schema.Array(Schema.String);
 const Layout = Schema.Literals(["list", "tiles"]);
@@ -85,9 +97,9 @@ function writeCollapsedFolders(next: ReadonlySet<string>): void {
   }
 }
 
-function statusDotClass(status: OpenBotConnectionStatus): string | null {
-  if (status === "ready") return null;
+function statusDotClass(status: OpenBotConnectionStatus, offline: boolean): string | null {
   if (status === "proxy_offline" || status === "failed") return "bg-destructive";
+  if (status === "ready" && !offline) return null;
   return "bg-warning animate-pulse";
 }
 
@@ -128,6 +140,40 @@ function itemPinned(item: SidebarItem): boolean {
   return item.kind === "agent" ? item.agent.pinned : item.channel.pinned;
 }
 
+function useHoverPrefetch(onPrefetch: (() => void) | undefined) {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancel = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+  useEffect(() => cancel, [cancel]);
+  const schedule = useCallback(() => {
+    if (!onPrefetch) return;
+    cancel();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      onPrefetch();
+    }, HOVER_PREFETCH_DELAY_MS);
+  }, [cancel, onPrefetch]);
+  const immediate = useCallback(
+    (event: { readonly button: number }) => {
+      if (event.button !== 0 || !onPrefetch) return;
+      cancel();
+      onPrefetch();
+    },
+    [cancel, onPrefetch],
+  );
+  return {
+    onPointerEnter: schedule,
+    onPointerLeave: cancel,
+    onFocus: schedule,
+    onBlur: cancel,
+    onPointerDown: immediate,
+  };
+}
+
 interface OpenBotSidebarRowProps {
   readonly icon: ReactNode;
   readonly name: string;
@@ -138,11 +184,13 @@ interface OpenBotSidebarRowProps {
   /** Working, or waiting for an answer. */
   readonly needsAttention: boolean;
   readonly onOpen: () => void;
+  readonly onPrefetch?: () => void;
 }
 
-function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
+const OpenBotSidebarRow = memo(function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
   const m = useMessages();
   const nowMinute = useNowMinute();
+  const prefetchHandlers = useHoverPrefetch(props.onPrefetch);
   const unread = props.unreadCount > 0;
   // As in SidebarThreadRow: rows that are idle and read recede; the rest stand out.
   const recede = !props.active && !unread && !props.needsAttention;
@@ -154,6 +202,7 @@ function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
     <button
       type="button"
       onClick={props.onOpen}
+      {...prefetchHandlers}
       aria-current={props.active ? "page" : undefined}
       className={cn(
         "group/sidebar-row flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
@@ -204,7 +253,7 @@ function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
       </span>
     </button>
   );
-}
+});
 
 function ChannelIcon() {
   return (
@@ -255,32 +304,41 @@ function TileCard({ item }: { readonly item: SidebarItem }) {
 }
 
 /** One agent or channel as an icon, like a pinned tab in Arc. */
-function OpenBotTile({
+const OpenBotTile = memo(function OpenBotTile({
   item,
   active,
   showName,
   perRow,
   onOpen,
+  onPrefetch,
 }: {
   readonly item: SidebarItem;
   readonly active: boolean;
   readonly showName: boolean;
   readonly perRow: number;
   readonly onOpen: () => void;
+  readonly onPrefetch?: () => void;
 }) {
   const gt = useGT();
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const prefetchHandlers = useHoverPrefetch(onPrefetch);
   const name = itemName(item);
   const unread = itemUnread(item);
   const count = Math.min(unread, 99);
+  const handleClick = () => {
+    setPreviewOpen(false);
+    onOpen();
+  };
   return (
-    <PreviewCard>
+    <PreviewCard open={previewOpen} onOpenChange={setPreviewOpen}>
       <PreviewCardTrigger
         delay={350}
         closeDelay={80}
         render={
           <button
             type="button"
-            onClick={onOpen}
+            onClick={handleClick}
+            {...prefetchHandlers}
             aria-current={active ? "page" : undefined}
             aria-label={unread > 0 ? gt`${{ name }}, unread: ${{ count }}` : name}
             className="group/tile flex min-w-0 grow cursor-pointer flex-col gap-1 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -324,7 +382,7 @@ function OpenBotTile({
       </PreviewCardPopup>
     </PreviewCard>
   );
-}
+});
 
 interface OpenBotSidebarSectionProps {
   readonly hidden?: boolean;
@@ -333,9 +391,29 @@ interface OpenBotSidebarSectionProps {
 export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const botsInThreads = useBotsInThreads();
   const gt = useGT();
-  const snapshot = useOpenBotSnapshot();
+  const snapshot = useOpenBotSidebarSnapshot();
   const bridge = useOpenBotBridge();
   const navigate = useNavigate();
+  const header = useRef<HTMLDivElement>(null);
+  const host = useOpenBotSelector(s=>s.activeHostId);
+  const [shortcuts, setShortcuts] = useLocalStorage(
+    `t3-openbot:shortcuts:${host}`,
+    emptyShortcuts,
+    Shortcuts,
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const pages = useOpenBotData(
+    menuOpen && snapshot.capabilities?.dashboardPages && bridge ? host : null,
+    useOpenBotSelector(s=>s.changes.dashboard),
+    async () => bridge?.features.listDashboardPages() ?? [],
+  );
+  const chat = useOpenBotSelector(s=>menuOpen ? s.activeChat : null);
+  const [over, setOver] = useState(false);
+  const activeShortcut = useRouterState({select: state=>{
+    if(state.location.pathname!=="/openbot")return null;
+    const search=state.location.search as Record<string,unknown>;
+    return search.view==="dashboard" ? search.id : search.task;
+  }});
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [collapsedFolders, setCollapsedFolders] =
     useState<ReadonlySet<string>>(readCollapsedFolders);
@@ -347,16 +425,21 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   );
   const [layout, setLayout] = useLocalStorage(LAYOUT_KEY, "list", Layout);
   const [tileNames, setTileNames] = useLocalStorage(TILE_NAMES_KEY, false, Schema.Boolean);
-  const search = useRouterState({
-    select: (state) => state.location.search as Record<string, unknown>,
+  const activeRoute = useRouterState({
+    select: (state) => {
+      if (state.location.pathname !== "/openbot") return "";
+      const s = state.location.search as Record<string, unknown>;
+      if ((s.kind === "agent" || s.kind === "channel") && typeof s.id === "string") {
+        return `${s.kind}:${s.id}`;
+      }
+      if (typeof s.view === "string") return `view:${s.view}`;
+      return "home";
+    },
   });
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
 
-  const isOpenBotRoute = pathname === "/openbot";
-  const activeAgentId =
-    isOpenBotRoute && search.kind === "agent" && typeof search.id === "string" ? search.id : null;
-  const activeChannelId =
-    isOpenBotRoute && search.kind === "channel" && typeof search.id === "string" ? search.id : null;
+  const activeAgentId = activeRoute.startsWith("agent:") ? activeRoute.slice(6) : null;
+  const activeChannelId = activeRoute.startsWith("channel:") ? activeRoute.slice(8) : null;
+  const isUtilityRoute = activeRoute.startsWith("view:");
 
   const toggleCollapsed = () => {
     setCollapsed((value) => {
@@ -380,42 +463,66 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
     });
   };
 
-  const everyItem: SidebarItem[] = [
-    ...snapshot.agents.map((agent): SidebarItem => ({ kind: "agent", agent })),
-    ...snapshot.channels.map((channel): SidebarItem => ({ kind: "channel", channel })),
-  ];
-  const combinedItems = everyItem.filter((item) => !hiddenItems.includes(itemKey(item)));
-  const totalUnread = combinedItems.reduce((sum, item) => sum + itemUnread(item), 0);
+  const everyItem = useMemo<SidebarItem[]>(
+    () => [
+      ...snapshot.agents.map((agent): SidebarItem => ({ kind: "agent", agent })),
+      ...snapshot.channels.map((channel): SidebarItem => ({ kind: "channel", channel })),
+    ],
+    [snapshot.agents, snapshot.channels],
+  );
+  const combinedItems = useMemo(
+    () => everyItem.filter((item) => !hiddenItems.includes(itemKey(item))),
+    [everyItem, hiddenItems],
+  );
+  const totalUnread = useMemo(
+    () => combinedItems.reduce((sum, item) => sum + itemUnread(item), 0),
+    [combinedItems],
+  );
   // Tiles keep their places, so they are not sorted by time.
-  const tiles = combinedItems.toSorted(
-    (left, right) =>
-      Number(itemPinned(right)) - Number(itemPinned(left)) ||
-      itemName(left).localeCompare(itemName(right)),
+  const tiles = useMemo(
+    () =>
+      combinedItems.toSorted(
+        (left, right) =>
+          Number(itemPinned(right)) - Number(itemPinned(left)) ||
+          itemName(left).localeCompare(itemName(right)),
+      ),
+    [combinedItems],
   );
   const [tilesWidth, setTilesWidth] = useState(0);
-  const tilesRef = (element: HTMLDivElement | null) => {
+  const tilesRef = useCallback((element: HTMLDivElement | null) => {
     if (!element) return;
-    setTilesWidth(element.clientWidth);
-    return observeResize(element, () => setTilesWidth(element.clientWidth));
-  };
-  const rowSizes = tileRowSizes(tiles.length, tilesWidth);
-  const allItems = (
-    filter === "unread" ? combinedItems.filter((item) => itemUnread(item) > 0) : combinedItems
-  ).sort((left, right) => itemTime(right).localeCompare(itemTime(left)));
+    const syncWidth = () =>
+      setTilesWidth((current) =>
+        current === element.clientWidth ? current : element.clientWidth,
+      );
+    syncWidth();
+    return observeResize(element, syncWidth);
+  }, []);
+  const rowSizes = useMemo(() => tileRowSizes(tiles.length, tilesWidth), [tiles.length, tilesWidth]);
+  const allItems = useMemo(
+    () =>
+      (filter === "unread" ? combinedItems.filter((item) => itemUnread(item) > 0) : combinedItems).toSorted(
+        (left, right) => itemTime(right).localeCompare(itemTime(left)),
+      ),
+    [combinedItems, filter],
+  );
 
-  const folderIds = new Set(snapshot.folders.map((folder) => folder.id));
-  const pinnedItems = allItems.filter((item) => itemPinned(item));
-  const folderGroups = snapshot.folders
-    .map((folder) => ({
-      folder,
-      items: allItems.filter((item) => !itemPinned(item) && itemFolderId(item) === folder.id),
-    }))
-    .filter((group) => filter === "all" || group.items.length > 0);
-  const unfiledItems = allItems.filter((item) => {
-    if (itemPinned(item)) return false;
-    const folderId = itemFolderId(item);
-    return !folderId || !folderIds.has(folderId);
-  });
+  const { pinnedItems, folderGroups, unfiledItems } = useMemo(() => {
+    const folderIds = new Set(snapshot.folders.map((folder) => folder.id));
+    const pinned = allItems.filter((item) => itemPinned(item));
+    const groups = snapshot.folders
+      .map((folder) => ({
+        folder,
+        items: allItems.filter((item) => !itemPinned(item) && itemFolderId(item) === folder.id),
+      }))
+      .filter((group) => filter === "all" || group.items.length > 0);
+    const unfiled = allItems.filter((item) => {
+      if (itemPinned(item)) return false;
+      const folderId = itemFolderId(item);
+      return !folderId || !folderIds.has(folderId);
+    });
+    return { pinnedItems: pinned, folderGroups: groups, unfiledItems: unfiled };
+  }, [allItems, filter, snapshot.folders]);
 
   if (hidden) return null;
 
@@ -432,13 +539,24 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   };
 
   const openAgent = (agentId: string) => {
-    bridge?.openAgent(agentId);
+    // From an embedded shadow utility screen, let the route change open the chat so its close-back effect cannot race with navigate().
+    if (isUtilityRoute) void bridge?.prefetchAgent?.(agentId);
+    else bridge?.openAgent(agentId);
     goOpenBot({ kind: "agent", id: agentId });
   };
 
   const openChannel = (channelId: string) => {
-    bridge?.openChannel(channelId);
+    if (isUtilityRoute) void bridge?.prefetchChannel?.(channelId);
+    else bridge?.openChannel(channelId);
     goOpenBot({ kind: "channel", id: channelId });
+  };
+
+  const prefetchAgent = (agentId: string) => {
+    void bridge?.prefetchAgent?.(agentId);
+  };
+
+  const prefetchChannel = (channelId: string) => {
+    void bridge?.prefetchChannel?.(channelId);
   };
 
   const renderItem = (item: SidebarItem) => {
@@ -460,6 +578,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
           active={activeAgentId === agent.id}
           needsAttention={agent.pendingPromptCount > 0 || working}
           onOpen={() => openAgent(agent.id)}
+          onPrefetch={() => prefetchAgent(agent.id)}
         />
       );
     }
@@ -476,15 +595,49 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
         active={activeChannelId === channel.id}
         needsAttention={working}
         onOpen={() => openChannel(channel.id)}
+        onPrefetch={() => prefetchChannel(channel.id)}
       />
     );
   };
 
-  const dotClass = statusDotClass(snapshot.status);
+  const dotClass = statusDotClass(snapshot.status, snapshot.offline);
 
   return (
-    <SidebarGroup role="presentation">
-      <div className="flex h-8 items-center gap-1 px-2 text-xs font-medium text-sidebar-muted-foreground">
+    <SidebarGroup
+      role="presentation"
+      onDragOver={(event) => {
+        if (!draggedShortcut(host, event.dataTransfer)) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = "copy";
+        setOver(true);
+      }}
+      onDragLeave={(event) => {
+        if (!(
+          event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)
+        ))
+          setOver(false);
+      }}
+      onDrop={(event) => {
+        setOver(false);
+        const item = draggedShortcut(host, event.dataTransfer);
+        if (!item) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setMenuOpen(false);
+        setShortcuts([
+          item,
+          ...shortcuts.filter((entry) => shortcutKey(entry) !== shortcutKey(item)),
+        ]);
+        if (collapsed) toggleCollapsed();
+      }}
+    >
+      {over ? (
+        <div className="pointer-events-none absolute inset-0 rounded-lg ring-1 ring-inset ring-primary" />
+      ) : null}
+      <div
+        ref={header}
+        className="flex h-8 items-center gap-1 px-2 text-xs font-medium text-sidebar-muted-foreground"
+      >
         <button
           type="button"
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
@@ -515,7 +668,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
           />
         </button>
         {snapshot.status === "ready" && everyItem.length > 0 ? (
-          <Menu>
+          <Menu modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
             <MenuTrigger
               render={
                 <Button
@@ -528,12 +681,48 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
             >
               <SlidersHorizontal className="size-3.5" />
             </MenuTrigger>
-            <MenuPopup align="end" className="w-56">
+            <MenuPopup side="right" anchor={header} sideOffset={10} align="start" className="w-56">
               {snapshot.capabilities?.dashboard ? (
                 <MenuItem onClick={() => goOpenBot({ view: "dashboard" })}>
                   <LayoutDashboardIcon />
                   <T>Dashboard</T>
                 </MenuItem>
+              ) : null}
+              {pages.data?.map((page) => (
+                <MenuItem
+                  key={page.id}
+                  className="cursor-grab"
+                  {...shortcutDrag(host, { id: page.id, title: page.title, agentId: null })}
+                  onClick={() => goOpenBot({ view: "dashboard", id: page.id })}
+                >
+                  <GripVerticalIcon />
+                  <span className="truncate">{page.title}</span>
+                </MenuItem>
+              ))}
+              {chat && chat.threads?.length ? (
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    <T>Threads</T>
+                  </MenuGroupLabel>
+                  {chat.threads.map((thread) => (
+                    <MenuItem
+                      key={thread.id}
+                      className="cursor-grab"
+                      {...shortcutDrag(host, {
+                        id: thread.id,
+                        title: thread.title,
+                        agentId: chat.agentId,
+                      })}
+                      onClick={() => {
+                        bridge?.openAgent(chat.agentId, thread.id);
+                        goOpenBot({ kind: "agent", id: chat.agentId, task: thread.id });
+                      }}
+                    >
+                      <GripVerticalIcon />
+                      <span className="truncate">{thread.title}</span>
+                    </MenuItem>
+                  ))}
+                </MenuGroup>
               ) : null}
               {snapshot.capabilities?.email ? (
                 <MenuItem onClick={() => goOpenBot({ view: "email" })}>
@@ -631,7 +820,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
             >
               <Plus className="size-3.5" />
             </MenuTrigger>
-            <MenuPopup align="end">
+            <MenuPopup side="right" anchor={header} sideOffset={10} align="start">
               <MenuItem onClick={() => goOpenBot({ view: "new-agent" })}>
                 <BotIcon />
                 <T>New agent</T>
@@ -647,6 +836,53 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
         ) : null}
       </div>
 
+      {!collapsed && snapshot.status === "ready" && host
+        ? shortcuts.map((item) => {
+            const agentId = item.agentId;
+            const Icon = agentId ? MessageSquareIcon : LayoutDashboardIcon;
+            const active = agentId
+              ? activeAgentId === agentId && activeShortcut === item.id
+              : activeRoute === "view:dashboard" && activeShortcut === item.id;
+            return (
+              <div
+                key={shortcutKey(item)}
+                className={cn(
+                  "group/shortcut mx-1 flex items-center rounded-md hover:bg-sidebar-row-hover",
+                  active && "bg-accent",
+                )}
+              >
+                <button
+                  type="button"
+                  className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1 text-sm"
+                  onClick={() => {
+                    if (agentId) {
+                      bridge?.openAgent(agentId, item.id);
+                      goOpenBot({ kind: "agent", id: agentId, task: item.id });
+                    } else goOpenBot({ view: "dashboard", id: item.id });
+                  }}
+                >
+                  <Icon className="size-3.5 shrink-0" />
+                  <span className="truncate">{item.title}</span>
+                </button>
+                <div className="opacity-0 group-hover/shortcut:opacity-100 focus-within:opacity-100">
+                  <Button
+                    type="button"
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={gt`Unpin ${{ title: item.title }}`}
+                    onClick={() =>
+                      setShortcuts(
+                        shortcuts.filter((entry) => shortcutKey(entry) !== shortcutKey(item)),
+                      )
+                    }
+                  >
+                    <XIcon />
+                  </Button>
+                </div>
+              </div>
+            );
+          })
+        : null}
       {!collapsed ? (
         <div className="mt-0.5 flex flex-col gap-1.5 px-1">
           {snapshot.status === "failed" || snapshot.status === "proxy_offline" ? (
@@ -703,6 +939,11 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
                   }
                   onOpen={() =>
                     item.kind === "agent" ? openAgent(item.agent.id) : openChannel(item.channel.id)
+                  }
+                  onPrefetch={() =>
+                    item.kind === "agent"
+                      ? prefetchAgent(item.agent.id)
+                      : prefetchChannel(item.channel.id)
                   }
                 />
               ))}
