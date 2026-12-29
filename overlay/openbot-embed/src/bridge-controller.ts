@@ -8,7 +8,12 @@ import type {
   ClientAgentSummary,
   ConversationMessage,
 } from "@openbot/contracts/ipc";
-import { canAdministerServer, isAvatarHue } from "@openbot/contracts/ipc";
+import {
+  canAdministerServer,
+  isAvatarHue,
+  isConversationWithReadState,
+} from "@openbot/contracts/ipc";
+import { TEAM_API_ROUTES } from "@openbot/contracts/team-api-routes";
 import { runTeamEffect } from "@openbot/team-client";
 import {
   agentTaskControl,
@@ -17,10 +22,11 @@ import {
   readPendingApproval,
   respondToApproval,
   respondToBrowserTakeover,
+  teamChannelsApi,
 } from "@openbot/team-client/team-api-requests";
 import type { RemoteTeamHost } from "@openbot/team-client/remote-directory";
 import type { RemoteTeamEvent } from "@openbot/team-client/remote-peer";
-import { createEffect, createRoot, snapshot } from "solid-js";
+import { createEffect, createRoot, flush, snapshot } from "solid-js";
 import {
   endSession,
   readAccount,
@@ -73,6 +79,142 @@ const DEFAULT_API = "http://127.0.0.1:28425";
 const PROXY_RETRY_MS = 5_000;
 const DEFAULT_CHANNEL_ICON_HUE = 215;
 const EMAIL_START_KEY_LIFE_MS = 10 * 60_000;
+const CONV_CACHE_KEY = "t3-openbot:conv-cache-v1";
+const MAX_MEMORY_CACHE_ENTRIES = 32;
+const MAX_PERSISTED_CHATS = 12;
+const MAX_PERSISTED_CHANNELS = 6;
+const MAX_PERSISTED_MESSAGES = 30;
+const MAX_PERSISTED_TEXT_CHARS = 4_000;
+const PERSIST_DEBOUNCE_MS = 250;
+const PREFETCH_TTL_MS = 15_000;
+const MAX_CONCURRENT_PREFETCH = 2;
+
+const avatarColorCache = new Map<string, string>();
+function cachedAvatarHeadColor(
+  seed: Parameters<typeof avatarHeadColor>[0],
+  hue: Parameters<typeof avatarHeadColor>[1],
+  color: Parameters<typeof avatarHeadColor>[2],
+): string {
+  const key = `${seed ?? ""}|${hue ?? ""}|${color ?? ""}`;
+  const hit = avatarColorCache.get(key);
+  if (hit !== undefined) return hit;
+  const computed = avatarHeadColor(seed, hue, color);
+  if (avatarColorCache.size > 256) avatarColorCache.clear();
+  avatarColorCache.set(key, computed);
+  return computed;
+}
+
+interface CachedChatEntry {
+  readonly hostId: string;
+  readonly agentId: string;
+  readonly taskId: string | null;
+  readonly threadId: string | null;
+  readonly threads: OpenBotActiveChat["threads"];
+  readonly takesFiles: boolean;
+  readonly messages: readonly OpenBotChatMessage[];
+  readonly routineRunErrors: Readonly<Record<string, string>>;
+  readonly fetchedAt: number;
+  readonly agentUpdatedAt: string | null;
+  readonly unreadCount: number;
+}
+
+interface CachedChannelEntry {
+  readonly hostId: string;
+  readonly channelId: string;
+  readonly messages: readonly OpenBotChatMessage[];
+  readonly fetchedAt: number;
+  readonly channelUpdatedAt: string | null;
+  readonly unreadCount: number;
+}
+
+interface PersistedCachePayload {
+  readonly version: 1;
+  readonly lastHostId: string | null;
+  readonly chats: readonly CachedChatEntry[];
+  readonly channels: readonly CachedChannelEntry[];
+}
+
+function chatCacheKey(hostId: string, agentId: string, taskId: string | null): string {
+  return `${hostId}\u0000agent\u0000${agentId}\u0000${taskId ?? ""}`;
+}
+
+function channelCacheKey(hostId: string, channelId: string): string {
+  return `${hostId}\u0000channel\u0000${channelId}`;
+}
+
+function trimMessageForStorage(message: OpenBotChatMessage): OpenBotChatMessage {
+  const text =
+    message.text.length > MAX_PERSISTED_TEXT_CHARS
+      ? `${message.text.slice(0, MAX_PERSISTED_TEXT_CHARS)}…`
+      : message.text;
+  const attachments = message.attachments?.map((file) => ({ ...file, url: null }));
+  return {
+    ...message,
+    text,
+    ...(attachments ? { attachments } : {}),
+  };
+}
+
+function readPersistedCache(): PersistedCachePayload | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(CONV_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PersistedCachePayload>;
+    if (parsed?.version !== 1) return null;
+    const chats = Array.isArray(parsed.chats)
+      ? parsed.chats.filter(
+          (entry): entry is CachedChatEntry =>
+            Boolean(entry) &&
+            typeof entry.hostId === "string" &&
+            typeof entry.agentId === "string" &&
+            Array.isArray(entry.messages),
+        )
+      : [];
+    const channels = Array.isArray(parsed.channels)
+      ? parsed.channels.filter(
+          (entry): entry is CachedChannelEntry =>
+            Boolean(entry) &&
+            typeof entry.hostId === "string" &&
+            typeof entry.channelId === "string" &&
+            Array.isArray(entry.messages),
+        )
+      : [];
+    return {
+      version: 1,
+      lastHostId: typeof parsed.lastHostId === "string" ? parsed.lastHostId : null,
+      chats,
+      channels,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writePersistedCache(payload: PersistedCachePayload): void {
+  try {
+    globalThis.localStorage?.setItem(CONV_CACHE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
+
+function clearPersistedCache(): void {
+  try {
+    globalThis.localStorage?.removeItem(CONV_CACHE_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
+function setLru<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): void {
+  if (map.has(key)) map.delete(key);
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 type PushedScreen =
   | { kind: "chat" | "channel" | "new-agent" | "new-channel" | "settings" }
@@ -136,12 +278,16 @@ function mapAgents(
   statusOf: (agentId: string) => OpenBotAgentSummary["status"],
 ): OpenBotAgentSummary[] {
   const state = workspace?.state;
+  const promptCounts = new Map<string, number>();
+  for (const prompt of state?.prompts ?? []) {
+    promptCounts.set(prompt.agentId, (promptCounts.get(prompt.agentId) ?? 0) + 1);
+  }
   return agents.map((agent) => {
     const unread = state?.unread[agent.id] ?? 0;
     const picture = state?.pictures[agent.id];
     const color = state?.colors[agent.id] ?? null;
-    const colorHex = avatarHeadColor(agent.avatarSeed, agent.avatarHue, color);
-    const prompts = state?.prompts.filter((p) => p.agentId === agent.id).length ?? 0;
+    const colorHex = cachedAvatarHeadColor(agent.avatarSeed, agent.avatarHue, color);
+    const prompts = promptCounts.get(agent.id) ?? 0;
     const avatarUrl = picture && picture.source === agent.avatarUrl ? picture.url : null;
     return {
       id: agent.id,
@@ -232,11 +378,48 @@ function isSystemTimelineNotice(message: {
 
 type AttachmentMapper = (attachment: AttachmentSummary) => OpenBotAttachment;
 
+interface CachedMappedMessage {
+  readonly text: string;
+  readonly status: ConversationMessage["status"];
+  readonly itemType: string | undefined;
+  readonly traceSteps: number;
+  readonly urlKey: string;
+  readonly mapped: OpenBotChatMessage;
+}
+
+function shouldShowChatMessage(message: ConversationMessage): boolean {
+  return (
+    message.routine !== undefined ||
+    message.source === "routine" ||
+    isSystemTimelineNotice(message) ||
+    isChatMessage(message)
+  );
+}
+
 function mapMessage(
   message: ConversationMessage,
   attachment: AttachmentMapper,
+  cache?: WeakMap<ConversationMessage, CachedMappedMessage>,
+  urlOf?: (id: string) => string | null,
 ): OpenBotChatMessage {
-  return {
+  const rawAttachments = message.attachments;
+  let urlKey = "";
+  if (rawAttachments?.length) {
+    urlKey = rawAttachments.map((file) => `${file.id}:${urlOf?.(file.id) ?? ""}`).join("|");
+  }
+  const traceSteps = message.trace?.steps.length ?? 0;
+  const hit = cache?.get(message);
+  if (
+    hit &&
+    hit.text === message.text &&
+    hit.status === message.status &&
+    hit.itemType === message.itemType &&
+    hit.traceSteps === traceSteps &&
+    hit.urlKey === urlKey
+  ) {
+    return hit.mapped;
+  }
+  const mapped: OpenBotChatMessage = {
     id: message.id,
     author: message.author,
     ...(message.source !== undefined ? { source: message.source } : {}),
@@ -267,11 +450,20 @@ function mapMessage(
           },
         }
       : {}),
-    ...(message.attachments?.length ? { attachments: message.attachments.map(attachment) } : {}),
+    ...(rawAttachments?.length ? { attachments: rawAttachments.map(attachment) } : {}),
     text: message.text,
     createdAt: message.createdAt,
     status: message.status,
   };
+  cache?.set(message, {
+    text: message.text,
+    status: message.status,
+    itemType: message.itemType,
+    traceSteps,
+    urlKey,
+    mapped,
+  });
+  return mapped;
 }
 
 type OpenChat = NonNullable<Workspace["state"]["chat"]>;
@@ -294,18 +486,17 @@ function mapActiveChat(
   workspace: Workspace | null,
   attachments: AttachmentMapper,
   routineRunErrors: Readonly<Record<string, string>>,
+  messageCache: WeakMap<ConversationMessage, CachedMappedMessage>,
+  urlOf: (id: string) => string | null,
 ): OpenBotActiveChat | null {
   const chat = workspace?.state.chat;
   if (!chat) return null;
-  const messages: OpenBotChatMessage[] = chat.messages
-    .filter(
-      (message) =>
-        message.routine !== undefined ||
-        message.source === "routine" ||
-        isSystemTimelineNotice(message) ||
-        isChatMessage(message),
-    )
-    .map((message) => mapMessage(message, attachments));
+  const messages: OpenBotChatMessage[] = [];
+  for (const message of chat.messages) {
+    if (shouldShowChatMessage(message)) {
+      messages.push(mapMessage(message, attachments, messageCache, urlOf));
+    }
+  }
   return {
     agentId: chat.agentId,
     taskId: chat.taskId,
@@ -334,18 +525,19 @@ function mapActiveChat(
 function mapActiveChannel(
   workspace: Workspace | null,
   attachments: AttachmentMapper,
+  messageCache: WeakMap<ConversationMessage, CachedMappedMessage>,
+  urlOf: (id: string) => string | null,
 ): OpenBotActiveChannel | null {
   const channel = workspace?.state.channel;
   if (!channel) return null;
+  const agentsById = new Map(workspace.state.agents.map((candidate) => [candidate.id, candidate]));
+  const memberId = workspace.state.memberId ?? "";
   const messages: OpenBotChatMessage[] = channel.messages.map((entry) => {
     const { author } = entry;
-    const mine = author.kind === "member" && author.id === (workspace.state.memberId ?? "");
-    const agent =
-      author.kind === "agent"
-        ? workspace.state.agents.find((candidate) => candidate.id === author.id)
-        : undefined;
+    const mine = author.kind === "member" && author.id === memberId;
+    const agent = author.kind === "agent" ? agentsById.get(author.id) : undefined;
     return {
-      ...mapMessage(entry.message, attachments),
+      ...mapMessage(entry.message, attachments, messageCache, urlOf),
       id: entry.id,
       author: mine ? "user" : "assistant",
       ...(mine ? {} : { authorName: agent?.name ?? author.name }),
@@ -423,6 +615,32 @@ export class BridgeController implements OpenBotBridge {
   private emailStart: { email: string; key: string; at: number } | null = null;
   private readonly apiBaseUrl: string;
   private disposeHooks: Array<() => void> = [];
+  private readonly messageCache = new WeakMap<ConversationMessage, CachedMappedMessage>();
+  private readonly chatCache = new Map<string, CachedChatEntry>();
+  private readonly channelCache = new Map<string, CachedChannelEntry>();
+  private readonly prefetchInFlight = new Map<string, Promise<void>>();
+  private lastCachedHostId: string | null = null;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private publishQueued = false;
+  private lastServerHosts: RemoteTeamHost[] | null = null;
+  private lastLoginRef: CentralAuthState | null = null;
+  private lastWorkspaceRef: Workspace | null = null;
+  private cachedHosts: readonly OpenBotHostSummary[] = [];
+  private cachedLogin: OpenBotLoginState = { status: "loading" };
+  private cachedFolders: readonly OpenBotFolderSummary[] = [];
+  private cachedAgents: readonly OpenBotAgentSummary[] = [];
+  private cachedChannels: readonly OpenBotChannelSummary[] = [];
+  private cachedPrompts: readonly OpenBotPendingPrompt[] = [];
+  private cachedActiveChat: OpenBotActiveChat | null = null;
+  private cachedActiveChannel: OpenBotActiveChannel | null = null;
+  private cachedTotalUnread = 0;
+  private dirtyFolders = true;
+  private dirtyAgents = true;
+  private dirtyChannels = true;
+  private dirtyPrompts = true;
+  private dirtyChat = true;
+  private dirtyChannel = true;
+  private lastRoutineScanKey = "";
   private readonly reconnects = new HostReconnects({
     createLoop: createReconnectLoop,
     hostProblem,
@@ -491,7 +709,150 @@ export class BridgeController implements OpenBotBridge {
         reloadChat: () => workspace.reloadChat(),
       };
     });
+    this.hydrateCache();
     this.snapshot = this.buildSnapshot();
+  }
+
+  private hydrateCache(): void {
+    const persisted = readPersistedCache();
+    if (!persisted) return;
+    this.lastCachedHostId = persisted.lastHostId;
+    for (const entry of persisted.chats) {
+      setLru(
+        this.chatCache,
+        chatCacheKey(entry.hostId, entry.agentId, entry.taskId ?? null),
+        entry,
+        MAX_MEMORY_CACHE_ENTRIES,
+      );
+    }
+    for (const entry of persisted.channels) {
+      setLru(
+        this.channelCache,
+        channelCacheKey(entry.hostId, entry.channelId),
+        entry,
+        MAX_MEMORY_CACHE_ENTRIES,
+      );
+    }
+  }
+
+  private schedulePersistCache(): void {
+    if (this.disposed || this.persistTimer !== null) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.flushPersistedCache();
+    }, PERSIST_DEBOUNCE_MS);
+  }
+
+  private flushPersistedCache(): void {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    const chats = [...this.chatCache.values()].slice(-MAX_PERSISTED_CHATS).map((entry) => ({
+      ...entry,
+      messages: entry.messages.slice(-MAX_PERSISTED_MESSAGES).map(trimMessageForStorage),
+    }));
+    const channels = [...this.channelCache.values()]
+      .slice(-MAX_PERSISTED_CHANNELS)
+      .map((entry) => ({
+        ...entry,
+        messages: entry.messages.slice(-MAX_PERSISTED_MESSAGES).map(trimMessageForStorage),
+      }));
+    writePersistedCache({
+      version: 1,
+      lastHostId: this.server.hostId ?? this.lastCachedHostId,
+      chats,
+      channels,
+    });
+  }
+
+  private lookupCachedChat(agentId: string, taskId: string | null): CachedChatEntry | null {
+    const hostId = this.server.hostId ?? this.lastCachedHostId;
+    if (hostId) {
+      const exact = this.chatCache.get(chatCacheKey(hostId, agentId, taskId));
+      if (exact) return exact;
+    }
+    if (!this.server.hostId) {
+      for (const entry of this.chatCache.values()) {
+        if (entry.agentId === agentId && entry.taskId === taskId) return entry;
+      }
+    }
+    return null;
+  }
+
+  private lookupCachedChannel(channelId: string): CachedChannelEntry | null {
+    const hostId = this.server.hostId ?? this.lastCachedHostId;
+    if (hostId) {
+      const exact = this.channelCache.get(channelCacheKey(hostId, channelId));
+      if (exact) return exact;
+    }
+    if (!this.server.hostId) {
+      for (const entry of this.channelCache.values()) {
+        if (entry.channelId === channelId) return entry;
+      }
+    }
+    return null;
+  }
+
+  private recordChatCache(chat: OpenBotActiveChat): void {
+    const hostId = this.server.hostId;
+    if (!hostId || chat.draftThread || chat.status !== "ready" || chat.cached) return;
+    const ws = this.workspace;
+    const agent = ws?.state.agents.find((entry) => entry.id === chat.agentId);
+    const key = chatCacheKey(hostId, chat.agentId, chat.taskId);
+    const entry: CachedChatEntry = {
+      hostId,
+      agentId: chat.agentId,
+      taskId: chat.taskId,
+      threadId: chat.threadId,
+      threads: chat.threads,
+      takesFiles: chat.takesFiles,
+      messages: chat.messages,
+      routineRunErrors: chat.routineRunErrors,
+      fetchedAt: Date.now(),
+      agentUpdatedAt: agent?.updatedAt ?? null,
+      unreadCount: ws?.state.unread[chat.agentId] ?? 0,
+    };
+    setLru(this.chatCache, key, entry, MAX_MEMORY_CACHE_ENTRIES);
+    this.lastCachedHostId = hostId;
+    this.schedulePersistCache();
+  }
+
+  private recordChannelCache(channel: OpenBotActiveChannel): void {
+    const hostId = this.server.hostId;
+    if (!hostId || channel.status !== "ready" || channel.cached) return;
+    const ws = this.workspace;
+    const summary = ws?.state.channels.find((entry) => entry.id === channel.channelId);
+    const key = channelCacheKey(hostId, channel.channelId);
+    const entry: CachedChannelEntry = {
+      hostId,
+      channelId: channel.channelId,
+      messages: channel.messages,
+      fetchedAt: Date.now(),
+      channelUpdatedAt: summary?.lastMessage?.at ?? summary?.createdAt ?? null,
+      unreadCount: summary?.unreadCount ?? 0,
+    };
+    setLru(this.channelCache, key, entry, MAX_MEMORY_CACHE_ENTRIES);
+    this.lastCachedHostId = hostId;
+    this.schedulePersistCache();
+  }
+
+  private markAllWorkspaceSlicesDirty(): void {
+    this.dirtyFolders = true;
+    this.dirtyAgents = true;
+    this.dirtyChannels = true;
+    this.dirtyPrompts = true;
+    this.dirtyChat = true;
+    this.dirtyChannel = true;
+  }
+
+  private schedulePublish(): void {
+    if (this.publishQueued || this.disposed) return;
+    this.publishQueued = true;
+    queueMicrotask(() => {
+      this.publishQueued = false;
+      if (!this.disposed) this.publish();
+    });
   }
 
   get connectorUrl(): string {
@@ -554,24 +915,161 @@ export class BridgeController implements OpenBotBridge {
     for (const listener of this.listeners) listener();
   }
 
+  private buildActiveChatSlice(
+    ws: Workspace | null,
+    attachment: AttachmentMapper,
+    urlOf: (id: string) => string | null,
+  ): OpenBotActiveChat | null {
+    const live = mapActiveChat(ws, attachment, this.routineRunErrors, this.messageCache, urlOf);
+    if (live) {
+      if (live.status === "ready" && !live.draftThread) {
+        this.recordChatCache(live);
+        return live;
+      }
+      if (!live.draftThread && live.messages.length === 0) {
+        const cached = this.lookupCachedChat(live.agentId, live.taskId);
+        if (cached) {
+          return {
+            ...live,
+            status: live.status === "failed" ? "failed" : "ready",
+            messages: cached.messages,
+            threadId: live.threadId ?? cached.threadId,
+            threads: live.threads ?? cached.threads,
+            takesFiles: live.takesFiles || cached.takesFiles,
+            routineRunErrors:
+              Object.keys(live.routineRunErrors).length > 0
+                ? live.routineRunErrors
+                : cached.routineRunErrors,
+            cached: true,
+          };
+        }
+      }
+      return live;
+    }
+    if (this.wanted?.kind === "agent") {
+      const cached = this.lookupCachedChat(this.wanted.agentId, this.wanted.taskId);
+      if (cached) {
+        return {
+          agentId: this.wanted.agentId,
+          taskId: this.wanted.taskId,
+          draftThread: false,
+          threads: cached.threads,
+          takesFiles: false,
+          threadId: cached.threadId,
+          status: "ready",
+          messages: cached.messages,
+          routineRunErrors: cached.routineRunErrors,
+          activeTurnId: null,
+          failedTurnId: null,
+          sending: false,
+          error: null,
+          cached: true,
+        };
+      }
+    }
+    return null;
+  }
+
+  private buildActiveChannelSlice(
+    ws: Workspace | null,
+    attachment: AttachmentMapper,
+    urlOf: (id: string) => string | null,
+  ): OpenBotActiveChannel | null {
+    const live = mapActiveChannel(ws, attachment, this.messageCache, urlOf);
+    if (live) {
+      if (live.status === "ready") {
+        this.recordChannelCache(live);
+        return live;
+      }
+      if (live.messages.length === 0) {
+        const cached = this.lookupCachedChannel(live.channelId);
+        if (cached) {
+          return {
+            ...live,
+            status: live.status === "failed" ? "failed" : "ready",
+            messages: cached.messages,
+            cached: true,
+          };
+        }
+      }
+      return live;
+    }
+    if (this.wanted?.kind === "channel") {
+      const cached = this.lookupCachedChannel(this.wanted.channelId);
+      if (cached) {
+        return {
+          channelId: this.wanted.channelId,
+          status: "ready",
+          messages: cached.messages,
+          sending: false,
+          error: null,
+          cached: true,
+        };
+      }
+    }
+    return null;
+  }
+
   private buildSnapshot(): OpenBotSnapshot {
     const connectionStatus = this.deriveConnectionStatus();
     const ws = this.workspace;
-    const pinIds = new Set((ws?.state.pins ?? []).map((pin) => pin.id));
+    if (ws !== this.lastWorkspaceRef) {
+      this.lastWorkspaceRef = ws;
+      this.markAllWorkspaceSlicesDirty();
+    }
+    if (this.server.hosts !== this.lastServerHosts) {
+      this.lastServerHosts = this.server.hosts;
+      this.cachedHosts = mapHosts(this.server.hosts);
+    }
+    if (this.login !== this.lastLoginRef) {
+      this.lastLoginRef = this.login;
+      this.cachedLogin = this.mapLoginState();
+    }
+    if (this.dirtyFolders) {
+      this.cachedFolders = mapFolders(ws);
+      this.dirtyFolders = false;
+    }
+    let pinIds: ReadonlySet<string> | null = null;
+    const getPinIds = () => (pinIds ??= new Set((ws?.state.pins ?? []).map((pin) => pin.id)));
     const folderOf = ws?.state.folderOf ?? {};
-    const agents = mapAgents(ws?.state.agents ?? [], ws, pinIds, folderOf, (id) =>
-      this.activeTurns.has(id) ? "working" : this.failedAgents.has(id) ? "failed" : "idle",
-    );
-    const channels = mapChannels(
-      ws?.state.channels ?? [],
-      ws ? this.channelPictures : null,
-      pinIds,
-      folderOf,
-    );
-    const totalUnread =
-      agents.reduce((sum, a) => sum + a.unreadCount, 0) +
-      channels.reduce((sum, c) => sum + c.unreadCount, 0);
+    let unreadDirty = false;
+    if (this.dirtyAgents) {
+      this.cachedAgents = mapAgents(ws?.state.agents ?? [], ws, getPinIds(), folderOf, (id) =>
+        this.activeTurns.has(id) ? "working" : this.failedAgents.has(id) ? "failed" : "idle",
+      );
+      this.dirtyAgents = false;
+      unreadDirty = true;
+    }
+    if (this.dirtyChannels) {
+      this.cachedChannels = mapChannels(
+        ws?.state.channels ?? [],
+        ws ? this.channelPictures : null,
+        getPinIds(),
+        folderOf,
+      );
+      this.dirtyChannels = false;
+      unreadDirty = true;
+    }
+    if (unreadDirty) {
+      let total = 0;
+      for (const a of this.cachedAgents) total += a.unreadCount;
+      for (const c of this.cachedChannels) total += c.unreadCount;
+      this.cachedTotalUnread = total;
+    }
+    if (this.dirtyPrompts) {
+      this.cachedPrompts = mapPendingPrompts(ws);
+      this.dirtyPrompts = false;
+    }
+    const urlOf = (id: string) => ws?.media.url(id) ?? null;
     const attachment = (file: AttachmentSummary) => this.mapAttachment(file);
+    if (this.dirtyChat) {
+      this.cachedActiveChat = this.buildActiveChatSlice(ws, attachment, urlOf);
+      this.dirtyChat = false;
+    }
+    if (this.dirtyChannel) {
+      this.cachedActiveChannel = this.buildActiveChannelSlice(ws, attachment, urlOf);
+      this.dirtyChannel = false;
+    }
     const activeHost = this.server.hosts.find((h) => h.hostId === this.server.hostId);
     return {
       status: connectionStatus,
@@ -579,24 +1077,24 @@ export class BridgeController implements OpenBotBridge {
       offline: this.server.offline,
       online: this.threads.online,
       userEmail: this.session?.user.email ?? null,
-      login: this.mapLoginState(),
-      hosts: mapHosts(this.server.hosts),
+      login: this.cachedLogin,
+      hosts: this.cachedHosts,
       activeHostId: this.server.hostId,
       activeHostName: activeHost?.name ?? null,
-      folders: mapFolders(ws),
-      agents,
-      channels,
+      folders: this.cachedFolders,
+      agents: this.cachedAgents,
+      channels: this.cachedChannels,
       models: this.models,
-      activeChat: mapActiveChat(ws, attachment, this.routineRunErrors),
-      activeChannel: mapActiveChannel(ws, attachment),
+      activeChat: this.cachedActiveChat,
+      activeChannel: this.cachedActiveChannel,
       threadsSupported: ws?.threadsAvailable() ?? false,
       agentThreads: this.threads.snapshot(),
-      pendingPrompts: mapPendingPrompts(ws),
+      pendingPrompts: this.cachedPrompts,
       pendingApprovals: this.approvals,
       pendingTakeovers: this.takeovers,
       capabilities: ws ? this.capabilities : null,
       changes: this.changes,
-      totalUnread,
+      totalUnread: this.cachedTotalUnread,
       activeView: this.activeView,
     };
   }
@@ -717,6 +1215,190 @@ export class BridgeController implements OpenBotBridge {
     this.show({ kind: "channel", channelId });
   }
 
+  /** Prefetches an agent's main conversation without sending any read receipt or touching `activeChat`. */
+  async prefetchAgent(agentId: string): Promise<void> {
+    const ws = this.workspace;
+    const connection = this.connection;
+    const hostId = this.server.hostId;
+    if (!ws || !connection || !hostId || this.server.status !== "ready" || this.server.offline) {
+      return;
+    }
+    const open = ws.state.chat;
+    if (
+      open &&
+      open.agentId === agentId &&
+      open.taskId === null &&
+      !open.draftThread &&
+      open.status === "ready"
+    ) {
+      return;
+    }
+    const key = chatCacheKey(hostId, agentId, null);
+    const existing = this.prefetchInFlight.get(key);
+    if (existing) return existing;
+    const agent = ws.state.agents.find((entry) => entry.id === agentId);
+    const unread = ws.state.unread[agentId] ?? 0;
+    const cached = this.chatCache.get(key);
+    if (
+      cached &&
+      Date.now() - cached.fetchedAt < PREFETCH_TTL_MS &&
+      cached.agentUpdatedAt === (agent?.updatedAt ?? null) &&
+      cached.unreadCount === unread
+    ) {
+      return;
+    }
+    if (this.prefetchInFlight.size >= MAX_CONCURRENT_PREFETCH) return;
+    const started = this.attempt;
+    const path = this.granted.includes("conversation-pagination")
+      ? `${TEAM_API_ROUTES.agent.conversationPage(agentId)}?limit=50`
+      : TEAM_API_ROUTES.agent.conversation(agentId);
+    const job = connection
+      .request("GET", path, (value) => value)
+      .then((value) => {
+        if (this.disposed || started !== this.attempt || this.workspace !== ws) return;
+        if (!isConversationWithReadState(value)) return;
+        const urlOf = (id: string) => ws.media.url(id) ?? null;
+        const attachment = (file: AttachmentSummary) => this.mapAttachment(file);
+        const messages: OpenBotChatMessage[] = [];
+        for (const msg of value.messages) {
+          if (shouldShowChatMessage(msg)) {
+            messages.push(mapMessage(msg, attachment, this.messageCache, urlOf));
+          }
+        }
+        const prev = this.chatCache.get(key);
+        setLru(
+          this.chatCache,
+          key,
+          {
+            hostId,
+            agentId,
+            taskId: null,
+            threadId: value.threadId,
+            threads: prev?.threads ?? null,
+            takesFiles: true,
+            messages,
+            routineRunErrors: prev?.routineRunErrors ?? {},
+            fetchedAt: Date.now(),
+            agentUpdatedAt: agent?.updatedAt ?? null,
+            unreadCount: ws.state.unread[agentId] ?? unread,
+          },
+          MAX_MEMORY_CACHE_ENTRIES,
+        );
+        this.lastCachedHostId = hostId;
+        this.schedulePersistCache();
+        // If the user already clicked this bot while prefetch was in flight and live load is still waiting, paint immediately.
+        const currentChat = ws.state.chat;
+        if (
+          this.wanted?.kind === "agent" &&
+          this.wanted.agentId === agentId &&
+          this.wanted.taskId === null &&
+          currentChat?.agentId === agentId &&
+          currentChat.taskId === null &&
+          currentChat.status === "loading" &&
+          currentChat.messages.length === 0
+        ) {
+          this.dirtyChat = true;
+          this.schedulePublish();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.prefetchInFlight.delete(key);
+      });
+    this.prefetchInFlight.set(key, job);
+    return job;
+  }
+
+  /** Prefetches a channel's messages without sending any read receipt or touching `activeChannel`. */
+  async prefetchChannel(channelId: string): Promise<void> {
+    const ws = this.workspace;
+    const connection = this.connection;
+    const hostId = this.server.hostId;
+    if (
+      !ws ||
+      !connection ||
+      !hostId ||
+      this.server.status !== "ready" ||
+      this.server.offline ||
+      !ws.channelsAvailable()
+    ) {
+      return;
+    }
+    const open = ws.state.channel;
+    if (open && open.channelId === channelId && open.status === "ready") return;
+    const key = channelCacheKey(hostId, channelId);
+    const existing = this.prefetchInFlight.get(key);
+    if (existing) return existing;
+    const summary = ws.state.channels.find((entry) => entry.id === channelId);
+    const updatedAt = summary?.lastMessage?.at ?? summary?.createdAt ?? null;
+    const unread = summary?.unreadCount ?? 0;
+    const cached = this.channelCache.get(key);
+    if (
+      cached &&
+      Date.now() - cached.fetchedAt < PREFETCH_TTL_MS &&
+      cached.channelUpdatedAt === updatedAt &&
+      cached.unreadCount === unread
+    ) {
+      return;
+    }
+    if (this.prefetchInFlight.size >= MAX_CONCURRENT_PREFETCH) return;
+    const started = this.attempt;
+    const api = teamChannelsApi(connection.request);
+    const job = api
+      .readChannel({ channelId })
+      .then((page) => {
+        if (this.disposed || started !== this.attempt || this.workspace !== ws) return;
+        const urlOf = (id: string) => ws.media.url(id) ?? null;
+        const attachment = (file: AttachmentSummary) => this.mapAttachment(file);
+        const agentsById = new Map(ws.state.agents.map((candidate) => [candidate.id, candidate]));
+        const memberId = ws.state.memberId ?? "";
+        const messages: OpenBotChatMessage[] = page.messages.map((entry) => {
+          const { author } = entry;
+          const mine = author.kind === "member" && author.id === memberId;
+          const agent = author.kind === "agent" ? agentsById.get(author.id) : undefined;
+          return {
+            ...mapMessage(entry.message, attachment, this.messageCache, urlOf),
+            id: entry.id,
+            author: mine ? "user" : "assistant",
+            ...(mine ? {} : { authorName: agent?.name ?? author.name }),
+            ...(agent ? { authorAgentId: agent.id } : {}),
+          };
+        });
+        setLru(
+          this.channelCache,
+          key,
+          {
+            hostId,
+            channelId,
+            messages,
+            fetchedAt: Date.now(),
+            channelUpdatedAt: updatedAt,
+            unreadCount: unread,
+          },
+          MAX_MEMORY_CACHE_ENTRIES,
+        );
+        this.lastCachedHostId = hostId;
+        this.schedulePersistCache();
+        const currentChannel = ws.state.channel;
+        if (
+          this.wanted?.kind === "channel" &&
+          this.wanted.channelId === channelId &&
+          currentChannel?.channelId === channelId &&
+          currentChannel.status === "loading" &&
+          currentChannel.messages.length === 0
+        ) {
+          this.dirtyChannel = true;
+          this.schedulePublish();
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        this.prefetchInFlight.delete(key);
+      });
+    this.prefetchInFlight.set(key, job);
+    return job;
+  }
+
   openAgentSettings(agentId: string): void {
     this.show({ kind: "agent-settings", agentId });
   }
@@ -739,23 +1421,62 @@ export class BridgeController implements OpenBotBridge {
     this.activeView = this.wanted;
     this.screen = { kind: "chat" };
     this.workspace.newThread(agentId);
+    this.dirtyChat = true;
     this.publish();
   }
 
-  closeConversation(): void {
+  closeConversation(expected?: {
+    readonly kind: "agent" | "channel";
+    readonly id: string;
+    readonly taskId?: string | null;
+  }): void {
+    if (expected) {
+      const current = this.wanted;
+      if (expected.kind === "agent") {
+        if (
+          current &&
+          (current.kind !== "agent" ||
+            current.agentId !== expected.id ||
+            (expected.taskId !== undefined && current.taskId !== expected.taskId))
+        ) {
+          return;
+        }
+      } else if (current && (current.kind !== "channel" || current.channelId !== expected.id)) {
+        return;
+      }
+    }
     this.wanted = null;
     const ws = this.workspace;
-    if (!ws) return;
-    if (ws.state.chat) ws.closeChat();
-    if (ws.state.channel) ws.closeChannel();
+    let changed = false;
+    if (ws?.state.chat) {
+      ws.closeChat();
+      this.dirtyChat = true;
+      changed = true;
+    } else if (this.cachedActiveChat !== null) {
+      this.dirtyChat = true;
+      changed = true;
+    }
+    if (ws?.state.channel) {
+      ws.closeChannel();
+      this.dirtyChannel = true;
+      changed = true;
+    } else if (this.cachedActiveChannel !== null) {
+      this.dirtyChannel = true;
+      changed = true;
+    }
+    if (changed && ws) flush();
     if (this.activeView.kind !== "sign-in" && this.activeView.kind !== "connecting") {
+      if (this.activeView.kind !== "home") changed = true;
       this.activeView = { kind: "home" };
     }
+    if (changed) this.publish();
   }
 
   /** Remembers the view, and opens it now when a server is ready. */
   private show(view: OpenBotActiveView): void {
     this.wanted = view;
+    this.dirtyChat = true;
+    this.dirtyChannel = true;
     if (this.workspace && this.server.status === "ready") this.applyWanted(this.workspace);
     this.publish();
   }
@@ -766,7 +1487,10 @@ export class BridgeController implements OpenBotBridge {
     this.pushed = view.kind !== "home";
     if (view.kind === "agent") {
       this.screen = { kind: "chat" };
-      if (ws.state.channel) ws.closeChannel();
+      if (ws.state.channel) {
+        ws.closeChannel();
+        this.dirtyChannel = true;
+      }
       const chat = ws.state.chat;
       if (
         chat?.agentId !== view.agentId ||
@@ -775,14 +1499,21 @@ export class BridgeController implements OpenBotBridge {
         chat.status === "failed"
       ) {
         ws.openChat(view.agentId, view.taskId);
+        this.dirtyChat = true;
       }
-      this.failedAgents.delete(view.agentId);
+      if (this.failedAgents.delete(view.agentId)) {
+        this.dirtyAgents = true;
+      }
     } else if (view.kind === "channel") {
       this.screen = { kind: "channel" };
-      if (ws.state.chat) ws.closeChat();
+      if (ws.state.chat) {
+        ws.closeChat();
+        this.dirtyChat = true;
+      }
       const channel = ws.state.channel;
       if (channel?.channelId !== view.channelId || channel.status === "failed") {
         ws.openChannel(view.channelId);
+        this.dirtyChannel = true;
       }
     } else if (view.kind === "agent-settings") {
       this.screen = view;
@@ -821,6 +1552,8 @@ export class BridgeController implements OpenBotBridge {
     } catch {
       return false;
     } finally {
+      this.dirtyChat = true;
+      this.dirtyChannel = true;
       this.publish();
     }
   }
@@ -895,6 +1628,7 @@ export class BridgeController implements OpenBotBridge {
         : {}),
     });
     await this.workspace.load();
+    this.dirtyAgents = true;
     this.publish();
   }
 
@@ -904,6 +1638,8 @@ export class BridgeController implements OpenBotBridge {
   ): Promise<boolean> {
     if (!this.workspace) return false;
     const ok = await this.workspace.answerPrompt(requestId, answers);
+    this.dirtyPrompts = true;
+    this.dirtyAgents = true;
     this.publish();
     return ok;
   }
@@ -940,11 +1676,13 @@ export class BridgeController implements OpenBotBridge {
 
   clearChatError(): void {
     this.workspace?.clearChatError();
+    this.dirtyChat = true;
     this.publish();
   }
 
   clearChannelError(): void {
     this.workspace?.clearChannelError();
+    this.dirtyChannel = true;
     this.publish();
   }
 
@@ -958,17 +1696,30 @@ export class BridgeController implements OpenBotBridge {
     await clearSession();
     if (current) await endSession(current.token);
     this.wanted = null;
+    this.chatCache.clear();
+    this.channelCache.clear();
+    this.prefetchInFlight.clear();
+    this.lastCachedHostId = null;
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    clearPersistedCache();
     this.clearWorkspace();
     this.connection?.dispose();
     this.connection = null;
     this.server = { hosts: [], hostId: null, status: "listing", message: null, offline: false };
     this.activeView = { kind: "sign-in" };
+    this.markAllWorkspaceSlicesDirty();
     this.publish();
   }
 
   dispose(): void {
     this.disposed = true;
     if (this.proxyTimer) clearTimeout(this.proxyTimer);
+    if (this.persistTimer !== null) {
+      this.flushPersistedCache();
+    }
     for (const hook of this.disposeHooks) hook();
     this.disposeHooks = [];
     this.disposeWorkspaceSync?.();
@@ -1162,21 +1913,26 @@ export class BridgeController implements OpenBotBridge {
     this.pushed = false;
   }
 
+  handleHostEvent(event: RemoteTeamEvent): void {
+    const turnsChanged = this.trackTurns(event);
+    const requestsChanged = this.trackRequests(event);
+    const changesChanged = this.trackChanges(event);
+    const threadsChanged =
+      event.type === "agent-tasks-changed" &&
+      this.threads.applyChanged(event.snapshot.agentId, event.snapshot.tasks);
+    if (turnsChanged) this.dirtyAgents = true;
+    this.workspace?.handleEvent(event);
+    if (this.workspace) this.desktop.handleEvent(event);
+    if (turnsChanged || requestsChanged || changesChanged || threadsChanged) {
+      this.schedulePublish();
+    }
+  }
+
   private async startConnection(): Promise<void> {
     if (!this.session) return;
     try {
       this.connection = await createHostConnection(this.session, {
-        event: (event) => {
-          this.trackTurns(event);
-          this.trackRequests(event);
-          this.trackChanges(event);
-          if (event.type === "agent-tasks-changed") {
-            this.threads.applyChanged(event.snapshot.agentId, event.snapshot.tasks);
-          }
-          this.workspace?.handleEvent(event);
-          if (this.workspace) this.desktop.handleEvent(event);
-          this.publish();
-        },
+        event: (event) => this.handleHostEvent(event),
         sync: (message) => this.workspace?.receiveSync(message),
         state: (update) => {
           if (update.hostId !== this.server.hostId) return;
@@ -1203,24 +1959,36 @@ export class BridgeController implements OpenBotBridge {
   }
 
   /** Agents carry no status of their own; working and failed come from turn events. */
-  private trackTurns(event: RemoteTeamEvent): void {
+  private trackTurns(event: RemoteTeamEvent): boolean {
     if (event.type === "runtime-snapshot") {
       this.activeTurns = new Map(
         event.snapshot.activeTurns.map((turn) => [turn.agentId, turn.turnId]),
       );
       this.failedAgents = new Set(event.snapshot.failedTurns.map((turn) => turn.agentId));
+      return true;
     } else if (event.type === "turn-started") {
+      const changed =
+        this.activeTurns.get(event.agentId) !== event.turnId ||
+        this.failedAgents.has(event.agentId);
       this.activeTurns.set(event.agentId, event.turnId);
       this.failedAgents.delete(event.agentId);
+      return changed;
     } else if (event.type === "turn-completed") {
+      let changed = false;
       if (this.activeTurns.get(event.agentId) === event.turnId) {
         this.activeTurns.delete(event.agentId);
+        changed = true;
       }
-      if (event.status === "failed") this.failedAgents.add(event.agentId);
+      if (event.status === "failed" && !this.failedAgents.has(event.agentId)) {
+        this.failedAgents.add(event.agentId);
+        changed = true;
+      }
+      return changed;
     }
+    return false;
   }
 
-  private trackRequests(event: RemoteTeamEvent): void {
+  private trackRequests(event: RemoteTeamEvent): boolean {
     const same = (requestId: string | number) => (entry: { requestId: string | number }) =>
       String(entry.requestId) === String(requestId);
     const takeover = (request: BrowserTakeoverRequest): OpenBotPendingTakeover => ({
@@ -1239,23 +2007,33 @@ export class BridgeController implements OpenBotBridge {
       for (const entry of event.snapshot.pendingApprovals) {
         if (entry.truncated && !known.some(same(entry.requestId))) this.readFullApproval(entry);
       }
+      return true;
     } else if (event.type === "approval") {
       const { approval } = event;
       this.approvals = [
         ...this.approvals.filter((entry) => !same(approval.requestId)(entry)),
         mapApproval(approval),
       ];
+      return true;
     } else if (event.type === "agent-input-resolved" && event.kind === "approval") {
-      this.approvals = this.approvals.filter((entry) => !same(event.requestId)(entry));
+      const next = this.approvals.filter((entry) => !same(event.requestId)(entry));
+      if (next.length === this.approvals.length) return false;
+      this.approvals = next;
+      return true;
     } else if (event.type === "browser-takeover-requested") {
       const { request } = event;
       this.takeovers = [
         ...this.takeovers.filter((entry) => !same(request.requestId)(entry)),
         takeover(request),
       ];
+      return true;
     } else if (event.type === "browser-takeover-resolved") {
-      this.takeovers = this.takeovers.filter((entry) => !same(event.requestId)(entry));
+      const next = this.takeovers.filter((entry) => !same(event.requestId)(entry));
+      if (next.length === this.takeovers.length) return false;
+      this.takeovers = next;
+      return true;
     }
+    return false;
   }
 
   /** Nobody should approve a command they can only see the start of. */
@@ -1277,12 +2055,13 @@ export class BridgeController implements OpenBotBridge {
       .catch(() => undefined);
   }
 
-  private trackChanges(event: RemoteTeamEvent): void {
+  private trackChanges(event: RemoteTeamEvent): boolean {
     const topics = CHANGED_BY[event.type];
-    if (!topics) return;
+    if (!topics) return false;
     const next = { ...this.changes };
     for (const topic of topics) next[topic] += 1;
     this.changes = next;
+    return true;
   }
 
   private async listServers(current: HostConnection): Promise<void> {
@@ -1381,7 +2160,9 @@ export class BridgeController implements OpenBotBridge {
     this.workspace = next;
     this.granted = granted;
     this.channelPictures = new ChannelPictures(next.request, granted, () => {
-      if (this.workspace === next) this.publish();
+      if (this.workspace !== next) return;
+      this.dirtyChannels = true;
+      this.publish();
     });
     this.capabilities = {
       ...readCapabilities(granted, canAdministerServer(target.role)),
@@ -1390,24 +2171,16 @@ export class BridgeController implements OpenBotBridge {
     this.models = [];
     this.routineRunErrors = {};
     this.lookedUpRoutineRuns.clear();
+    this.lastRoutineScanKey = "";
     this.disposeWorkspaceSync?.();
-    let publishQueued = false;
-    const schedulePublish = () => {
-      if (publishQueued) return;
-      publishQueued = true;
-      queueMicrotask(() => {
-        publishQueued = false;
-        if (this.workspace === next) this.publish();
-      });
+    const queueWorkspacePublish = () => {
+      if (this.workspace === next) this.schedulePublish();
     };
     this.disposeWorkspaceSync = createRoot((dispose) => {
+      // Split reactive subscriptions by domain so chat deltas never rebuild sidebar slices.
       createEffect(
         () => {
           const state = next.state;
-          const chat = state.chat;
-          const lastMsg = chat?.messages.at(-1);
-          const channel = state.channel;
-          const lastChMsg = channel?.messages.at(-1);
           return [
             state.status,
             state.agents
@@ -1416,7 +2189,6 @@ export class BridgeController implements OpenBotBridge {
                   `${a.id}:${a.name}:${a.title}:${a.provider}:${a.model}:${a.reasoningEffort}:${a.updatedAt ?? ""}:${a.preview ?? ""}:${a.avatarUrl ?? ""}`,
               )
               .join(","),
-            state.folders.map((f) => `${f.id}:${f.name}:${f.depth}`).join(","),
             Object.entries(state.folderOf)
               .map(([k, v]) => `${k}=${v}`)
               .join(","),
@@ -1428,33 +2200,97 @@ export class BridgeController implements OpenBotBridge {
             Object.entries(state.unread)
               .map(([k, v]) => `${k}=${v}`)
               .join(","),
-            state.prompts.map((prompt) => prompt.requestId).join(","),
+          ].join("||");
+        },
+        () => {
+          this.dirtyAgents = true;
+          queueWorkspacePublish();
+        },
+      );
+      createEffect(
+        () => next.state.folders.map((f) => `${f.id}:${f.name}:${f.depth}`).join(","),
+        () => {
+          this.dirtyFolders = true;
+          queueWorkspacePublish();
+        },
+      );
+      createEffect(
+        () => {
+          const state = next.state;
+          return [
             state.channels
               .map(
                 (c) =>
                   `${c.id}:${c.name}:${c.unreadCount}:${c.activeTasks}:${c.lastMessage?.at ?? ""}:${c.imageUrl ?? ""}:${c.icon?.name ?? ""}:${c.icon?.hue ?? ""}`,
               )
               .join(","),
-            chat
-              ? (state.threads[chat.agentId] ?? [])
-                  .map((task) => `${task.id}:${task.title}:${task.state}`)
-                  .join(",")
-              : "",
-            [...(chat?.messages ?? []), ...(channel?.messages.map((m) => m.message) ?? [])]
-              .flatMap((m) => m.attachments ?? [])
-              .map((file) => next.media.url(file.id) ?? "")
+            state.pins.map((p) => `${p.kind}:${p.id}`).join(","),
+            Object.entries(state.folderOf)
+              .map(([k, v]) => `${k}=${v}`)
               .join(","),
-            chat
-              ? `${chat.draftThread}:${chat.agentId}:${chat.taskId ?? ""}:${chat.status}:${chat.revision}:${chat.sending}:${chat.activeTurnId ?? ""}:${chat.error ?? ""}:${chat.messages.length}:${lastMsg?.text.length ?? 0}:${lastMsg?.status ?? ""}`
-              : "",
-            channel
-              ? `${channel.channelId}:${channel.status}:${channel.sending}:${channel.error ?? ""}:${channel.messages.length}:${lastChMsg?.id ?? ""}`
-              : "",
           ].join("||");
         },
         () => {
-          this.loadRoutineRunErrors(current, next, started);
-          schedulePublish();
+          this.dirtyChannels = true;
+          queueWorkspacePublish();
+        },
+      );
+      createEffect(
+        () => next.state.prompts.map((prompt) => `${prompt.requestId}:${prompt.agentId}`).join(","),
+        () => {
+          this.dirtyPrompts = true;
+          this.dirtyAgents = true;
+          queueWorkspacePublish();
+        },
+      );
+      createEffect(
+        () => {
+          const state = next.state;
+          const chat = state.chat;
+          if (!chat) return "";
+          const lastMsg = chat.messages.at(-1);
+          let attachKey = "";
+          for (const msg of chat.messages) {
+            if (!msg.attachments?.length) continue;
+            for (const file of msg.attachments) {
+              attachKey += `${file.id}:${next.media.url(file.id) ?? ""},`;
+            }
+          }
+          const threads = (state.threads[chat.agentId] ?? [])
+            .map((task) => `${task.id}:${task.title}:${task.state}`)
+            .join(",");
+          return `${chat.draftThread}:${chat.agentId}:${chat.taskId ?? ""}:${chat.status}:${chat.revision}:${chat.sending}:${chat.activeTurnId ?? ""}:${chat.error ?? ""}:${chat.messages.length}:${lastMsg?.text.length ?? 0}:${lastMsg?.status ?? ""}||${threads}||${attachKey}`;
+        },
+        () => {
+          this.dirtyChat = true;
+          const chat = next.state.chat;
+          if (chat) {
+            const scanKey = `${chat.agentId}:${chat.taskId ?? ""}:${chat.status}:${chat.messages.length}`;
+            if (scanKey !== this.lastRoutineScanKey) {
+              this.lastRoutineScanKey = scanKey;
+              this.loadRoutineRunErrors(current, next, started);
+            }
+          }
+          queueWorkspacePublish();
+        },
+      );
+      createEffect(
+        () => {
+          const channel = next.state.channel;
+          if (!channel) return "";
+          const lastChMsg = channel.messages.at(-1);
+          let attachKey = "";
+          for (const entry of channel.messages) {
+            if (!entry.message.attachments?.length) continue;
+            for (const file of entry.message.attachments) {
+              attachKey += `${file.id}:${next.media.url(file.id) ?? ""},`;
+            }
+          }
+          return `${channel.channelId}:${channel.status}:${channel.sending}:${channel.error ?? ""}:${channel.messages.length}:${lastChMsg?.id ?? ""}||${attachKey}`;
+        },
+        () => {
+          this.dirtyChannel = true;
+          queueWorkspacePublish();
         },
       );
       return dispose;
@@ -1532,7 +2368,10 @@ export class BridgeController implements OpenBotBridge {
               changed = true;
             }
           }
-          if (changed) this.publish();
+          if (changed) {
+            this.dirtyChat = true;
+            this.publish();
+          }
         })
         .catch(() => {
           if (started === this.attempt) {
@@ -1554,6 +2393,7 @@ export class BridgeController implements OpenBotBridge {
   }
 
   touch(): void {
+    this.markAllWorkspaceSlicesDirty();
     this.publish();
   }
 }

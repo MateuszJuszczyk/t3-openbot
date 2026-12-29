@@ -142,6 +142,8 @@ export interface OpenBotActiveChat {
   readonly failedTurnId: string | null;
   readonly sending: boolean;
   readonly error: string | null;
+  /** True while showing cached messages before the live server reply arrives (or offline). */
+  readonly cached?: boolean;
 }
 
 export interface OpenBotActiveChannel {
@@ -150,6 +152,8 @@ export interface OpenBotActiveChannel {
   readonly messages: readonly OpenBotChatMessage[];
   readonly sending: boolean;
   readonly error: string | null;
+  /** True while showing cached messages before the live server reply arrives (or offline). */
+  readonly cached?: boolean;
 }
 
 export interface OpenBotPromptOption {
@@ -809,13 +813,21 @@ export interface OpenBotBridge {
   /** Loads one bot's open threads for the sidebar without opening its chat. */
   loadAgentThreads(agentId: string): Promise<void>;
   openChannel(channelId: string): void;
+  /** Warms the in-memory conversation cache without sending read receipts or changing the open chat. */
+  prefetchAgent?(agentId: string): Promise<void>;
+  /** Warms the in-memory channel cache without sending read receipts or changing the open channel. */
+  prefetchChannel?(channelId: string): Promise<void>;
   openAgentSettings(agentId: string): void;
   openNewAgent(): void;
   openNewChannel(): void;
   openSettings(): void;
   openSignIn(): void;
-  /** Stops following the open chat, so replies count as unread again. */
-  closeConversation(): void;
+  /** Stops following the open chat, so replies count as unread again. When `expected` is given, ignores if another conversation is already open. */
+  closeConversation(expected?: {
+    readonly kind: "agent" | "channel";
+    readonly id: string;
+    readonly taskId?: string | null;
+  }): void;
   newThread(agentId: string): void;
   stopTurn(): Promise<void>;
   /** Both resolve to false when the message was not sent, so the draft can be kept. */

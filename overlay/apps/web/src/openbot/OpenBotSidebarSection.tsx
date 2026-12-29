@@ -24,7 +24,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import { type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { memo, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -50,14 +50,17 @@ import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarGroup } from "../components/ui/sidebar";
 import { OpenBotAvatar } from "./OpenBotAvatar";
 import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
-import { useOpenBotBridge, useOpenBotSnapshot } from "./OpenBotProvider";
+import {
+  type OpenBotSidebarSnapshot,
+  useOpenBotBridge,
+  useOpenBotSidebarSnapshot,
+} from "./OpenBotProvider";
 import type {
   OpenBotAgentSummary,
   OpenBotAgentThreads,
   OpenBotBridge,
   OpenBotChannelSummary,
   OpenBotConnectionStatus,
-  OpenBotSnapshot,
 } from "./openbot-api.types";
 import {
   activeThreadListed,
@@ -77,6 +80,7 @@ const EXPANDED_AGENTS_KEY = "t3-openbot:expanded-agents";
 const HIDDEN_ITEMS_KEY = "t3-openbot:hidden-items";
 const LAYOUT_KEY = "t3-openbot:sidebar-layout";
 const TILE_NAMES_KEY = "t3-openbot:tile-names";
+const HOVER_PREFETCH_DELAY_MS = 60;
 
 const HiddenItems = Schema.Array(Schema.String);
 const Layout = Schema.Literals(["list", "tiles"]);
@@ -132,9 +136,9 @@ function writeExpandedAgents(next: ReadonlySet<string>): void {
   }
 }
 
-function statusDotClass(status: OpenBotConnectionStatus): string | null {
-  if (status === "ready") return null;
+function statusDotClass(status: OpenBotConnectionStatus, offline: boolean): string | null {
   if (status === "proxy_offline" || status === "failed") return "bg-destructive";
+  if (status === "ready" && !offline) return null;
   return "bg-warning animate-pulse";
 }
 
@@ -175,9 +179,52 @@ function itemPinned(item: SidebarItem): boolean {
   return item.kind === "agent" ? item.agent.pinned : item.channel.pinned;
 }
 
+function useHoverPrefetch(onPrefetch: (() => void) | undefined) {
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancel = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drops a pending prefetch when the row goes away
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
+  const schedule = () => {
+    if (!onPrefetch) return;
+    cancel();
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      onPrefetch();
+    }, HOVER_PREFETCH_DELAY_MS);
+  };
+  const immediate = (event: { readonly button: number }) => {
+    if (event.button !== 0 || !onPrefetch) return;
+    cancel();
+    onPrefetch();
+  };
+  return {
+    onPointerEnter: schedule,
+    onPointerLeave: cancel,
+    onFocus: schedule,
+    onBlur: cancel,
+    onPointerDown: immediate,
+  };
+}
+
 type OpenBotSidebarBridge = Pick<
   OpenBotBridge,
-  "openSignIn" | "openAgent" | "openChannel" | "retry" | "loadAgentThreads"
+  | "openSignIn"
+  | "openAgent"
+  | "openChannel"
+  | "retry"
+  | "loadAgentThreads"
+  | "prefetchAgent"
+  | "prefetchChannel"
 > & {
   readonly features: Pick<OpenBotBridge["features"], "listDashboardPages">;
 };
@@ -198,15 +245,17 @@ interface OpenBotSidebarRowProps {
   /** Working, or waiting for an answer. */
   readonly needsAttention: boolean;
   readonly onOpen: () => void;
+  readonly onPrefetch?: () => void;
   readonly expanded?: boolean;
   readonly onToggleExpanded?: () => void;
   readonly expandLabel?: string;
   readonly threadsId?: string;
 }
 
-function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
+const OpenBotSidebarRow = memo(function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
   const m = useMessages();
   const nowMinute = useNowMinute();
+  const prefetchHandlers = useHoverPrefetch(props.onPrefetch);
   const unread = props.unreadCount > 0;
   // As in SidebarThreadRow: rows that are idle and read recede; the rest stand out.
   const recede = !props.active && !unread && !props.needsAttention;
@@ -226,6 +275,7 @@ function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
       <button
         type="button"
         onClick={props.onOpen}
+        {...prefetchHandlers}
         aria-current={props.active ? "page" : undefined}
         className="group/sidebar-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
@@ -290,7 +340,7 @@ function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
       ) : null}
     </div>
   );
-}
+});
 
 function OpenBotAgentThreadsPanel({
   agent,
@@ -461,6 +511,7 @@ function OpenBotAgentRow({
   onToggleExpanded,
   onOpenAgent,
   onOpenThread,
+  onPrefetch,
 }: {
   readonly agent: OpenBotAgentSummary;
   readonly bridge: OpenBotSidebarBridge | null;
@@ -474,6 +525,7 @@ function OpenBotAgentRow({
   readonly onToggleExpanded: () => void;
   readonly onOpenAgent: () => void;
   readonly onOpenThread: (taskId: string) => void;
+  readonly onPrefetch: () => void;
 }) {
   const gt = useGT();
   const threadsId = useId();
@@ -503,6 +555,7 @@ function OpenBotAgentRow({
         active={current}
         needsAttention={agent.pendingPromptCount > 0 || working}
         onOpen={onOpenAgent}
+        onPrefetch={onPrefetch}
         {...expandProps}
       />
       {threadsSupported && expanded ? (
@@ -574,32 +627,41 @@ function TileCard({ item }: { readonly item: SidebarItem }) {
 }
 
 /** One agent or channel as an icon, like a pinned tab in Arc. */
-function OpenBotTile({
+const OpenBotTile = memo(function OpenBotTile({
   item,
   active,
   showName,
   perRow,
   onOpen,
+  onPrefetch,
 }: {
   readonly item: SidebarItem;
   readonly active: boolean;
   readonly showName: boolean;
   readonly perRow: number;
   readonly onOpen: () => void;
+  readonly onPrefetch?: () => void;
 }) {
   const gt = useGT();
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const prefetchHandlers = useHoverPrefetch(onPrefetch);
   const name = itemName(item);
   const unread = itemUnread(item);
   const count = Math.min(unread, 99);
+  const handleClick = () => {
+    setPreviewOpen(false);
+    onOpen();
+  };
   return (
-    <PreviewCard>
+    <PreviewCard open={previewOpen} onOpenChange={setPreviewOpen}>
       <PreviewCardTrigger
         delay={350}
         closeDelay={80}
         render={
           <button
             type="button"
-            onClick={onOpen}
+            onClick={handleClick}
+            {...prefetchHandlers}
             aria-current={active ? "page" : undefined}
             aria-label={unread > 0 ? gt`${{ name }}, unread: ${{ count }}` : name}
             className="group/tile flex min-w-0 grow cursor-pointer flex-col gap-1 rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
@@ -647,7 +709,7 @@ function OpenBotTile({
       </PreviewCardPopup>
     </PreviewCard>
   );
-}
+});
 
 interface OpenBotSidebarSectionProps {
   readonly hidden?: boolean;
@@ -655,7 +717,7 @@ interface OpenBotSidebarSectionProps {
 
 export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const botsInThreads = useBotsInThreads();
-  const snapshot = useOpenBotSnapshot();
+  const snapshot = useOpenBotSidebarSnapshot();
   const bridge = useOpenBotBridge();
   return (
     <OpenBotSidebarView
@@ -669,7 +731,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
 
 export interface OpenBotSidebarViewProps {
   readonly hidden: boolean;
-  readonly snapshot: OpenBotSnapshot;
+  readonly snapshot: OpenBotSidebarSnapshot;
   readonly bridge: OpenBotSidebarBridge | null;
   readonly botsInThreads: OpenBotSidebarBotsInThreads;
 }
@@ -697,6 +759,14 @@ export function OpenBotSidebarView({
   );
   const chat = snapshot.activeChat;
   const [over, setOver] = useState(false);
+  const activeShortcut = useRouterState({
+    select: (state): string | null => {
+      if (state.location.pathname !== "/openbot") return null;
+      const search = state.location.search as Record<string, unknown>;
+      const id = search.view === "dashboard" ? search.id : search.task;
+      return typeof id === "string" ? id : null;
+    },
+  });
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [collapsedFolders, setCollapsedFolders] =
     useState<ReadonlySet<string>>(readCollapsedFolders);
@@ -709,23 +779,26 @@ export function OpenBotSidebarView({
   );
   const [layout, setLayout] = useLocalStorage(LAYOUT_KEY, "list", Layout);
   const [tileNames, setTileNames] = useLocalStorage(TILE_NAMES_KEY, false, Schema.Boolean);
-  const search = useRouterState({
-    select: (state) => state.location.search as Record<string, unknown>,
+  const activeRoute = useRouterState({
+    select: (state) => {
+      if (state.location.pathname !== "/openbot") return "";
+      const s = state.location.search as Record<string, unknown>;
+      if ((s.kind === "agent" || s.kind === "channel") && typeof s.id === "string") {
+        return `${s.kind}:${s.id}`;
+      }
+      if (typeof s.view === "string") return `view:${s.view}`;
+      return "home";
+    },
   });
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
 
-  const isOpenBotRoute = pathname === "/openbot";
-  const activeAgentId =
-    isOpenBotRoute && search.kind === "agent" && typeof search.id === "string" ? search.id : null;
+  const activeAgentId = activeRoute.startsWith("agent:") ? activeRoute.slice(6) : null;
+  const activeChannelId = activeRoute.startsWith("channel:") ? activeRoute.slice(8) : null;
+  const isUtilityRoute = activeRoute.startsWith("view:");
   const activeThreadId = resolveActiveThreadId(
     activeAgentId,
-    isOpenBotRoute && search.kind === "agent" && typeof search.task === "string"
-      ? search.task
-      : null,
+    activeAgentId ? activeShortcut : null,
     snapshot.activeChat,
   );
-  const activeChannelId =
-    isOpenBotRoute && search.kind === "channel" && typeof search.id === "string" ? search.id : null;
 
   const toggleCollapsed = () => {
     setCollapsed((value) => {
@@ -774,13 +847,14 @@ export function OpenBotSidebarView({
   const [tilesWidth, setTilesWidth] = useState(0);
   const tilesRef = (element: HTMLDivElement | null) => {
     if (!element) return;
-    setTilesWidth(element.clientWidth);
-    return observeResize(element, () => setTilesWidth(element.clientWidth));
+    const syncWidth = () => setTilesWidth(element.clientWidth);
+    syncWidth();
+    return observeResize(element, syncWidth);
   };
   const rowSizes = tileRowSizes(tiles.length, tilesWidth);
   const allItems = (
     filter === "unread" ? combinedItems.filter((item) => itemUnread(item) > 0) : combinedItems
-  ).sort((left, right) => itemTime(right).localeCompare(itemTime(left)));
+  ).toSorted((left, right) => itemTime(right).localeCompare(itemTime(left)));
 
   const folderIds = new Set(snapshot.folders.map((folder) => folder.id));
   const visibleAgentIdsKey = visibleSidebarAgentIds(
@@ -857,7 +931,9 @@ export function OpenBotSidebarView({
   };
 
   const openAgent = (agentId: string) => {
-    bridge?.openAgent(agentId);
+    // From an embedded shadow utility screen, let the route change open the chat so its close-back effect cannot race with navigate().
+    if (isUtilityRoute) void bridge?.prefetchAgent?.(agentId);
+    else bridge?.openAgent(agentId);
     goOpenBot({ kind: "agent", id: agentId });
   };
 
@@ -867,8 +943,17 @@ export function OpenBotSidebarView({
   };
 
   const openChannel = (channelId: string) => {
-    bridge?.openChannel(channelId);
+    if (isUtilityRoute) void bridge?.prefetchChannel?.(channelId);
+    else bridge?.openChannel(channelId);
     goOpenBot({ kind: "channel", id: channelId });
+  };
+
+  const prefetchAgent = (agentId: string) => {
+    void bridge?.prefetchAgent?.(agentId);
+  };
+
+  const prefetchChannel = (channelId: string) => {
+    void bridge?.prefetchChannel?.(channelId);
   };
 
   const renderItem = (item: SidebarItem) => {
@@ -890,6 +975,7 @@ export function OpenBotSidebarView({
           onToggleExpanded={() => toggleExpanded(agent.id)}
           onOpenAgent={() => openAgent(agent.id)}
           onOpenThread={(taskId) => openThread(agent.id, taskId)}
+          onPrefetch={() => prefetchAgent(agent.id)}
         />
       );
     }
@@ -906,11 +992,12 @@ export function OpenBotSidebarView({
         active={activeChannelId === channel.id}
         needsAttention={working}
         onOpen={() => openChannel(channel.id)}
+        onPrefetch={() => prefetchChannel(channel.id)}
       />
     );
   };
 
-  const dotClass = statusDotClass(snapshot.status);
+  const dotClass = statusDotClass(snapshot.status, snapshot.offline);
 
   return (
     <SidebarGroup
@@ -1151,8 +1238,8 @@ export function OpenBotSidebarView({
             const agentId = item.agentId;
             const Icon = agentId ? MessageSquareIcon : LayoutDashboardIcon;
             const active = agentId
-              ? activeAgentId === agentId && search.task === item.id
-              : isOpenBotRoute && search.view === "dashboard" && search.id === item.id;
+              ? activeAgentId === agentId && activeShortcut === item.id
+              : activeRoute === "view:dashboard" && activeShortcut === item.id;
             return (
               <div
                 key={shortcutKey(item)}
@@ -1249,6 +1336,11 @@ export function OpenBotSidebarView({
                   }
                   onOpen={() =>
                     item.kind === "agent" ? openAgent(item.agent.id) : openChannel(item.channel.id)
+                  }
+                  onPrefetch={() =>
+                    item.kind === "agent"
+                      ? prefetchAgent(item.agent.id)
+                      : prefetchChannel(item.channel.id)
                   }
                 />
               ))}
