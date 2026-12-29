@@ -67,7 +67,7 @@ And across all of them:
 You see the screens your OpenBot server and role allow. Passwords and building workflows stay in OpenBot itself.
 
 > [!NOTE]
-> Bots in threads work in threads on the computer that runs the connector, while T3 Code is open. The first time OpenBot connects, the frontend adds an `openbot` MCP server to that computer's T3 Code settings, so agents in your threads can give tasks to your bots. Turn it off with **@ bots in threads** under the sliders button. In a thread you already started, send `/clear` first.
+> Bots in threads need T3 Code open and connected to OpenBot on the computer the thread runs on. That can be another computer connected to T3 Code, if it has this frontend and **@ bots in threads** on too. Use the same OpenBot server and account on both: the `@` list shows the bots of the computer you are typing on. The first time OpenBot connects, the frontend adds an `openbot` MCP server to that computer's T3 Code settings, so agents in your threads can give tasks to your bots. Turn it off with **@ bots in threads** under the sliders button. In a thread you already started, send `/clear` first.
 
 ## Install
 

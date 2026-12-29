@@ -1,10 +1,10 @@
 import { useAtomSet, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { useGT } from "gt-react";
 import { useEffect, useEffectEvent } from "react";
 
+import { environmentCatalog } from "../connection/catalog";
 import { toastManager } from "../components/ui/toast";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useUpdateEnvironmentSettings } from "../hooks/useSettings";
@@ -21,6 +21,17 @@ const OFF_KEY = "t3-openbot:relay-off";
 const SERVER_NAME = "openbot";
 const mcpUrl = () => `${openBotConnectorUrl()}/mcp`;
 const NO_SETTINGS = Atom.make(null);
+
+/**
+ * Machines whose agents have the `openbot` MCP server. Each one reaches OpenBot through its own
+ * connector, so its address and token do not matter here.
+ */
+const machinesWithBotsAtom = Atom.make((get) =>
+  [...get(environmentCatalog.catalogValueAtom).entries.keys()].filter((environmentId) => {
+    const server = get(serverEnvironment.settingsValueAtom(environmentId))?.mcpServers[SERVER_NAME];
+    return server?.enabled === true && server.transport.type === "http";
+  }),
+).pipe(Atom.withLabel("openbot-machines-with-bots"));
 
 function useRelay() {
   const environmentId = useAtomValue(localEnvironmentIdAtom);
@@ -102,6 +113,9 @@ const sameBots = (left: readonly OpenBotMention[], right: readonly OpenBotMentio
     );
   });
 
+const sameIds = (left: readonly string[], right: readonly string[]) =>
+  left.length === right.length && left.every((id, index) => id === right[index]);
+
 /** Answers agents' calls and feeds the composer's `@` list while the app is open. */
 export function OpenBotThreadLink() {
   const bridge = useOpenBotBridge();
@@ -110,7 +124,7 @@ export function OpenBotThreadLink() {
   const { untouched, setEnabled } = useBotsInThreads();
   const turnOn = useEffectEvent(() => setEnabled(true));
   const setMentions = useAtomSet(openBotMentionsAtom);
-  const target: EnvironmentId | null = enabled && status === "ready" ? environmentId : null;
+  const machines = useAtomValue(machinesWithBotsAtom);
 
   const ready = untouched && status === "ready";
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the bots with the local T3 Code server the first time OpenBot is connected
@@ -127,11 +141,14 @@ export function OpenBotThreadLink() {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes OpenBot's external bot list to T3 Code's composer
   useEffect(() => {
     const bots = openBotMentions(agents);
+    // This window answers for its own machine, so that one also needs the window's token.
+    const environmentIds =
+      status === "ready" ? machines.filter((id) => id !== environmentId || enabled) : [];
     setMentions((current) =>
-      current.environmentId === target && sameBots(current.bots, bots)
+      sameIds(current.environmentIds, environmentIds) && sameBots(current.bots, bots)
         ? current
-        : { environmentId: target, bots },
+        : { environmentIds, bots },
     );
-  }, [agents, target, setMentions]);
+  }, [agents, status, machines, environmentId, enabled, setMentions]);
   return null;
 }
