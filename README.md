@@ -60,7 +60,7 @@ And across all of them:
 - **Email.** Read the server's mail, and reply, sort and send.
 - **Marketplace.** Connect apps like GitHub or Slack, and add ready-made agents and skills.
 - **Server settings.** OpenBot's own pages for providers, personality, members and permissions.
-- **Threads and channels.** Branch, rename or close a thread, attach any file, or dictate a message.
+- **Threads and channels.** Branch, rename or close a thread, attach any file, or dictate a message. When an agent in a T3 Code thread asks a bot, its reply links to the bot's thread (plain text in refurnish).
 
 ![One search across all bots (sample data)](docs/search.png)
 

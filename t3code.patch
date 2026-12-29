@@ -42,6 +42,38 @@ index 2c3f671ec0..240462d0cc 100644
          <ElectronBrowserHost />
          <QuitHoldOverlay />
        </AppAtomRegistryProvider>
+diff --git a/apps/web/src/components/ChatMarkdown.tsx b/apps/web/src/components/ChatMarkdown.tsx
+index f9a500eb62..f2d094da61 100644
+--- a/apps/web/src/components/ChatMarkdown.tsx
++++ b/apps/web/src/components/ChatMarkdown.tsx
+@@ -99,6 +99,8 @@ import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
+ import { Link } from "@tanstack/react-router";
+ import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+ import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
++import { OpenBotThreadLinkChip } from "~/openbot/OpenBotThreadLinkChip";
++import { parseOpenBotThreadLink } from "~/openbot/openBotThreadLinks";
+ import { configuredHostedAppUrl } from "../hostedPairing";
+ import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
+ import {
+@@ -479,6 +481,7 @@ function markdownUrlTransform(href: string) {
+   if (parseAssistantCitationHref(href)) return href;
+   if (parseComposerContextHref(href)) return href;
+   if (parseThreadLinkHref(href)) return href;
++  if (parseOpenBotThreadLink(href)) return href;
+   if (isWindowsDrivePathHref(href)) return href;
+   if (isLocalEditorFileHref(href)) return href;
+   if (parseMarkdownSandboxFileLink(href)) return href;
+@@ -1636,6 +1639,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
+         <span>{label ?? gt`Thread`}</span>
+       );
+     }
++    const openBotThread = href ? parseOpenBotThreadLink(href) : null;
++    if (openBotThread) {
++      return <OpenBotThreadLinkChip link={openBotThread} label={hastPlainTextDeep(node)} />;
++    }
+     const contextReference = href ? parseComposerContextHref(href) : null;
+     if (contextReference) {
+       const label = hastPlainTextDeep(node) || contextReference.contextId;
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
 index 17d771e777..494e169f45 100644
 --- a/apps/web/src/components/Sidebar.tsx
@@ -186,6 +218,19 @@ index 04c47e1b22..088c1526d3 100644
        wholeCjkFontsOnlyPlugin(),
        builtDev
          ? undefined
+diff --git a/packages/shared/src/markdownHast.ts b/packages/shared/src/markdownHast.ts
+index 09b2c4ad5c..28f595bc63 100644
+--- a/packages/shared/src/markdownHast.ts
++++ b/packages/shared/src/markdownHast.ts
+@@ -256,6 +256,8 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
+       "t3-citation",
+       "t3-context",
+       THREAD_LINK_PROTOCOL,
++      // Links to OpenBot bot threads.
++      "openbot-thread",
+       // Scheme only: the renderer's URL transform checks the rest of the link shape.
+       ...LOCAL_FILE_LINK_SCHEMES,
+     ],
 diff --git a/vite.config.ts b/vite.config.ts
 index 72815aa083..32ce4ee604 100644
 --- a/vite.config.ts
