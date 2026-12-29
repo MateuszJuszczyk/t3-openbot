@@ -13,6 +13,7 @@ import { runTeamEffect } from "@openbot/team-client";
 import {
   agentTaskControl,
   interruptAgentTurn,
+  listAgentTasks,
   readPendingApproval,
   respondToApproval,
   respondToBrowserTakeover,
@@ -41,8 +42,10 @@ import { hostProblem } from "@openbot-ext/host-connection-error";
 import { createReconnectLoop } from "@openbot-ext/reconnect-loop";
 import { createWorkspace, isChatMessage, type Workspace } from "@openbot-ext/workspace";
 
+import { AgentThreadsController } from "./agent-threads";
 import { ChannelPictures } from "./channel-pictures";
 import { createFeatures, readCapabilities } from "./features";
+import { HostReconnects } from "./host-reconnects";
 import type {
   OpenBotActiveChannel,
   OpenBotActiveChat,
@@ -396,6 +399,7 @@ export class BridgeController implements OpenBotBridge {
     offline: false,
   };
   private workspace: Workspace | null = null;
+  private readonly threads = new AgentThreadsController();
   private models: OpenBotModelOption[] = [];
   private routineRunErrors: Record<string, string> = {};
   private lookedUpRoutineRuns = new Set<string>();
@@ -419,22 +423,31 @@ export class BridgeController implements OpenBotBridge {
   private emailStart: { email: string; key: string; at: number } | null = null;
   private readonly apiBaseUrl: string;
   private disposeHooks: Array<() => void> = [];
-  private reconnects = createReconnectLoop({
-    connectAgain: async (hostId, connected) => {
+  private readonly reconnects = new HostReconnects({
+    createLoop: createReconnectLoop,
+    hostProblem,
+    ready: () => !this.disposed && this.server.status === "ready",
+    connect: async (hostId) => {
+      if (hostId !== this.server.hostId) return null;
       const target = this.server.hosts.find((entry) => entry.hostId === hostId);
-      if (!target || !this.connection) return;
-      const current = this.attempt;
-      const granted = await this.connection.connect(target);
-      if (current !== this.attempt) return;
-      connected();
-      const opened = this.workspace;
-      if (!opened) {
-        await this.showWorkspace(this.connection, target, granted, current);
-        return;
-      }
-      if (opened.syncAvailable()) return;
-      await opened.load();
-      await opened.reloadChannel();
+      const { connection, attempt } = this;
+      if (!target || !connection) return null;
+      const granted = await connection.connect(target);
+      return async () => {
+        this.server = { ...this.server, offline: false };
+        const opened = this.workspace;
+        if (!opened) {
+          await this.showWorkspace(connection, target, granted, attempt);
+          return;
+        }
+        if (!this.threads.online) {
+          this.threads.connection("online");
+          this.publish();
+        }
+        if (opened.syncAvailable()) return;
+        await opened.load();
+        await opened.reloadChannel();
+      };
     },
     fail: (hostId, error) => {
       const target = this.server.hosts.find((entry) => entry.hostId === hostId);
@@ -564,6 +577,7 @@ export class BridgeController implements OpenBotBridge {
       status: connectionStatus,
       error: this.server.message,
       offline: this.server.offline,
+      online: this.threads.online,
       userEmail: this.session?.user.email ?? null,
       login: this.mapLoginState(),
       hosts: mapHosts(this.server.hosts),
@@ -575,6 +589,8 @@ export class BridgeController implements OpenBotBridge {
       models: this.models,
       activeChat: mapActiveChat(ws, attachment, this.routineRunErrors),
       activeChannel: mapActiveChannel(ws, attachment),
+      threadsSupported: ws?.threadsAvailable() ?? false,
+      agentThreads: this.threads.snapshot(),
       pendingPrompts: mapPendingPrompts(ws),
       pendingApprovals: this.approvals,
       pendingTakeovers: this.takeovers,
@@ -685,6 +701,16 @@ export class BridgeController implements OpenBotBridge {
 
   openAgent(agentId: string, taskId: string | null = null): void {
     this.show({ kind: "agent", agentId, taskId });
+  }
+
+  async loadAgentThreads(agentId: string): Promise<void> {
+    const ws = this.workspace;
+    if (!ws?.threadsAvailable()) return;
+    await this.threads.load(
+      agentId,
+      async () => (await runTeamEffect(listAgentTasks(ws.request, agentId))).tasks,
+      () => this.publish(),
+    );
   }
 
   openChannel(channelId: string): void {
@@ -925,6 +951,9 @@ export class BridgeController implements OpenBotBridge {
   async signOut(): Promise<void> {
     const current = this.session;
     this.session = null;
+    // Work still running for the old session must not reconnect or show a workspace.
+    this.attempt += 1;
+    this.reconnects.stop();
     this.login = { status: "signed_out" };
     await clearSession();
     if (current) await endSession(current.token);
@@ -1126,6 +1155,8 @@ export class BridgeController implements OpenBotBridge {
     this.desktop.connectionLost();
     this.disposeWorkspaceSync?.();
     this.disposeWorkspaceSync = null;
+    this.threads.newWorkspace();
+    this.threads.connection("connecting");
     this.workspace?.dispose();
     this.workspace = null;
     this.pushed = false;
@@ -1139,6 +1170,9 @@ export class BridgeController implements OpenBotBridge {
           this.trackTurns(event);
           this.trackRequests(event);
           this.trackChanges(event);
+          if (event.type === "agent-tasks-changed") {
+            this.threads.applyChanged(event.snapshot.agentId, event.snapshot.tasks);
+          }
           this.workspace?.handleEvent(event);
           if (this.workspace) this.desktop.handleEvent(event);
           this.publish();
@@ -1147,14 +1181,11 @@ export class BridgeController implements OpenBotBridge {
         state: (update) => {
           if (update.hostId !== this.server.hostId) return;
           this.workspace?.connection(update);
+          this.threads.connection(update.state, update.resync === true);
           this.server = { ...this.server, offline: update.state === "offline" };
           if (update.state === "offline") this.desktop.connectionLost();
-          if (update.state === "offline" && !update.code && this.server.status === "ready")
-            void this.reconnects.reconnect(update.hostId);
-          if (update.state === "online") {
-            this.reconnects.reset();
-            void this.workspace?.reloadChat();
-          }
+          this.reconnects.update(update);
+          if (update.state === "online") void this.workspace?.reloadChat();
           this.publish();
         },
         sessionEnded: () => void this.signOut(),
@@ -1280,7 +1311,10 @@ export class BridgeController implements OpenBotBridge {
       offline: true,
       message: this.server.message,
     };
+    const current = this.attempt;
     await this.connection?.disconnect();
+    // The user may have opened another server or signed out meanwhile.
+    if (current !== this.attempt) return;
     this.reconnects.waitForServer(initial.hostId);
     this.publish();
   }
@@ -1289,8 +1323,9 @@ export class BridgeController implements OpenBotBridge {
     hostId: string,
     choice: "chosen" | "fallback" = "chosen",
   ): Promise<"open" | "off" | "failed" | "stale"> {
+    if (!this.session) return "failed";
     const current = ++this.attempt;
-    this.reconnects.stop();
+    this.reconnects.restart();
     const target = this.server.hosts.find((entry) => entry.hostId === hostId);
     if (!target || !this.connection) return "failed";
     this.clearWorkspace();
@@ -1309,9 +1344,12 @@ export class BridgeController implements OpenBotBridge {
     this.activeView = { kind: "connecting" };
     this.publish();
     if (choice === "chosen") await saveServerId(hostId);
+    if (current !== this.attempt) return "stale";
     try {
+      this.reconnects.connecting();
       const granted = await this.connection.connect(target);
       if (current !== this.attempt) return "stale";
+      this.server = { ...this.server, offline: this.reconnects.loss !== null };
       return await this.showWorkspace(this.connection, target, granted, current);
     } catch (error) {
       if (current !== this.attempt) return "stale";
@@ -1337,6 +1375,9 @@ export class BridgeController implements OpenBotBridge {
       role: target.role,
       send: current.sendSync,
     });
+    // Lost before this workspace existed: tell it, so its sync starts again once online.
+    if (this.reconnects.loss) next.connection(this.reconnects.loss);
+    this.threads.openWorkspace(this.server.offline);
     this.workspace = next;
     this.granted = granted;
     this.channelPictures = new ChannelPictures(next.request, granted, () => {
@@ -1419,6 +1460,7 @@ export class BridgeController implements OpenBotBridge {
       return dispose;
     });
     this.server = { ...this.server, status: "ready", message: null };
+    this.reconnects.recover();
     await next.load();
     if (started !== this.attempt) return "stale";
     void next.settings

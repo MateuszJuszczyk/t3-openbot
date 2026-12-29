@@ -24,7 +24,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -32,6 +32,7 @@ import { cn } from "../lib/utils";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
 import { Button } from "../components/ui/button";
+import { Spinner } from "../components/ui/spinner";
 import {
   Menu,
   MenuCheckboxItem,
@@ -45,21 +46,34 @@ import {
   MenuTrigger,
 } from "../components/ui/menu";
 import { PreviewCard, PreviewCardPopup, PreviewCardTrigger } from "../components/ui/preview-card";
+import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { SidebarGroup } from "../components/ui/sidebar";
 import { OpenBotAvatar } from "./OpenBotAvatar";
 import { OpenBotChannelIcon } from "./OpenBotChannelIcon";
 import { useOpenBotBridge, useOpenBotSnapshot } from "./OpenBotProvider";
 import type {
   OpenBotAgentSummary,
+  OpenBotAgentThreads,
+  OpenBotBridge,
   OpenBotChannelSummary,
   OpenBotConnectionStatus,
+  OpenBotSnapshot,
 } from "./openbot-api.types";
+import {
+  activeThreadListed,
+  hasMoreSidebarThreads,
+  resolveActiveThreadId,
+  sidebarBotIsCurrent,
+  visibleSidebarAgentIds,
+  visibleSidebarThreads,
+} from "./sidebarThreads";
 import { observeResize } from "~/lib/observeResize";
 import { TILE_GAP, tileRowSizes } from "./tileRows";
 import { useBotsInThreads } from "./useBotsInThreads";
 
 const COLLAPSED_KEY = "t3-openbot:sidebar-collapsed";
 const COLLAPSED_FOLDERS_KEY = "t3-openbot:collapsed-folders";
+const EXPANDED_AGENTS_KEY = "t3-openbot:expanded-agents";
 const HIDDEN_ITEMS_KEY = "t3-openbot:hidden-items";
 const LAYOUT_KEY = "t3-openbot:sidebar-layout";
 const TILE_NAMES_KEY = "t3-openbot:tile-names";
@@ -92,6 +106,27 @@ function readCollapsedFolders(): ReadonlySet<string> {
 function writeCollapsedFolders(next: ReadonlySet<string>): void {
   try {
     localStorage.setItem(COLLAPSED_FOLDERS_KEY, JSON.stringify([...next]));
+  } catch {
+    /* ignore */
+  }
+}
+
+function readExpandedAgents(): ReadonlySet<string> {
+  try {
+    const raw = localStorage.getItem(EXPANDED_AGENTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? new Set(parsed.filter((entry): entry is string => typeof entry === "string"))
+      : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeExpandedAgents(next: ReadonlySet<string>): void {
+  try {
+    localStorage.setItem(EXPANDED_AGENTS_KEY, JSON.stringify([...next]));
   } catch {
     /* ignore */
   }
@@ -140,6 +175,19 @@ function itemPinned(item: SidebarItem): boolean {
   return item.kind === "agent" ? item.agent.pinned : item.channel.pinned;
 }
 
+type OpenBotSidebarBridge = Pick<
+  OpenBotBridge,
+  "openSignIn" | "openAgent" | "openChannel" | "retry" | "loadAgentThreads"
+> & {
+  readonly features: Pick<OpenBotBridge["features"], "listDashboardPages">;
+};
+
+interface OpenBotSidebarBotsInThreads {
+  readonly available: boolean;
+  readonly enabled: boolean;
+  readonly setEnabled: (next: boolean) => void;
+}
+
 interface OpenBotSidebarRowProps {
   readonly icon: ReactNode;
   readonly name: string;
@@ -150,6 +198,10 @@ interface OpenBotSidebarRowProps {
   /** Working, or waiting for an answer. */
   readonly needsAttention: boolean;
   readonly onOpen: () => void;
+  readonly expanded?: boolean;
+  readonly onToggleExpanded?: () => void;
+  readonly expandLabel?: string;
+  readonly threadsId?: string;
 }
 
 function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
@@ -163,58 +215,309 @@ function OpenBotSidebarRow(props: OpenBotSidebarRowProps) {
       ? formatCompactRelativeTime(props.updatedAt, m, Date.parse(`${nowMinute}:00.000Z`))
       : "";
   return (
-    <button
-      type="button"
-      onClick={props.onOpen}
-      aria-current={props.active ? "page" : undefined}
+    <div
       className={cn(
-        "group/sidebar-row flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        "group/sidebar-row flex w-full items-stretch rounded-md transition-colors",
         props.active
           ? "bg-sidebar-row-active light:ring-1 light:ring-inset light:ring-sidebar-border/70"
           : "hover:bg-sidebar-row-hover",
       )}
     >
-      {props.icon}
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center justify-between gap-2">
-          <span
-            className={cn(
-              "truncate text-sm leading-tight",
-              recede
-                ? "font-normal text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
-                : "font-medium text-sidebar-foreground",
-            )}
-          >
-            {props.name}
-          </span>
-          <span
-            className={cn(
-              "shrink-0 text-xs tabular-nums",
-              recede ? "text-sidebar-muted-foreground/75" : "text-sidebar-muted-foreground",
-            )}
-          >
-            {time}
-          </span>
-        </span>
-        <span className="mt-0.5 flex items-center justify-between gap-2">
-          <span
-            className={cn(
-              "truncate text-xs leading-tight",
-              recede
-                ? "text-sidebar-muted-foreground/75 group-hover/sidebar-row:text-sidebar-muted-foreground"
-                : "text-sidebar-muted-foreground",
-            )}
-          >
-            {props.subtitle || "\u00a0"}
-          </span>
-          {unread ? (
-            <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs font-semibold text-primary-foreground tabular-nums">
-              {Math.min(props.unreadCount, 99)}
+      <button
+        type="button"
+        onClick={props.onOpen}
+        aria-current={props.active ? "page" : undefined}
+        className="group/sidebar-row flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        {props.icon}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                "truncate text-sm leading-tight",
+                recede
+                  ? "font-normal text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                  : "font-medium text-sidebar-foreground",
+              )}
+            >
+              {props.name}
             </span>
-          ) : null}
+            <span
+              className={cn(
+                "shrink-0 text-xs tabular-nums",
+                recede ? "text-sidebar-muted-foreground/75" : "text-sidebar-muted-foreground",
+              )}
+            >
+              {time}
+            </span>
+          </span>
+          <span className="mt-0.5 flex items-center justify-between gap-2">
+            <span
+              className={cn(
+                "truncate text-xs leading-tight",
+                recede
+                  ? "text-sidebar-muted-foreground/75 group-hover/sidebar-row:text-sidebar-muted-foreground"
+                  : "text-sidebar-muted-foreground",
+              )}
+            >
+              {props.subtitle || "\u00a0"}
+            </span>
+            {unread ? (
+              <span className="shrink-0 rounded-full bg-primary px-1.5 text-3xs font-semibold text-primary-foreground tabular-nums">
+                {Math.min(props.unreadCount, 99)}
+              </span>
+            ) : null}
+          </span>
         </span>
-      </span>
-    </button>
+      </button>
+      {props.onToggleExpanded ? (
+        <button
+          type="button"
+          onClick={props.onToggleExpanded}
+          aria-expanded={props.expanded}
+          aria-controls={props.expanded ? props.threadsId : undefined}
+          aria-label={props.expandLabel}
+          className="flex w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <ChevronDownIcon
+            aria-hidden
+            className={cn(
+              "size-3 shrink-0 transition-transform",
+              props.expanded ? "" : "-rotate-90",
+            )}
+          />
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function OpenBotAgentThreadsPanel({
+  agent,
+  threads,
+  bridge,
+  activeThreadId,
+  threadsId,
+  online,
+  offline,
+  onOpenThread,
+}: {
+  readonly agent: OpenBotAgentSummary;
+  readonly threads: OpenBotAgentThreads | undefined;
+  readonly bridge: OpenBotSidebarBridge | null;
+  readonly activeThreadId: string | null;
+  readonly threadsId: string;
+  readonly online: boolean;
+  readonly offline: boolean;
+  readonly onOpenThread: (taskId: string) => void;
+}) {
+  const gt = useGT();
+  const [showAll, setShowAll] = useState(false);
+  const [focusThreadId, setFocusThreadId] = useState<string | null>(null);
+  const firstNewThread = useRef<HTMLButtonElement | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- moves focus to the first thread Show more revealed
+  useEffect(() => {
+    if (!focusThreadId) return;
+    firstNewThread.current?.focus();
+  }, [focusThreadId]);
+
+  const available =
+    threads !== undefined && threads.status !== "failed" && threads.threads.length > 0;
+  if (!online && !available) {
+    const message = offline
+      ? gt`Offline: threads will load when connected`
+      : gt`Waiting for connection…`;
+    return (
+      <p
+        id={threadsId}
+        role="status"
+        className="ms-6 px-1.5 py-1 text-xs wrap-anywhere text-sidebar-muted-foreground"
+      >
+        {message}
+      </p>
+    );
+  }
+  if (threads?.status === "failed") {
+    const failure = threads.error?.trim() ? threads.error : gt`Could not load threads`;
+    return (
+      <div
+        id={threadsId}
+        role="alert"
+        className="ms-6 flex items-start gap-2 px-1.5 py-1 text-xs text-sidebar-muted-foreground"
+      >
+        <span className="min-w-0 flex-1 wrap-anywhere">{failure}</span>
+        <button
+          type="button"
+          onClick={() => void bridge?.loadAgentThreads(agent.id)}
+          aria-label={gt`Retry loading threads for ${{ name: agent.name }}`}
+          className="shrink-0 cursor-pointer rounded-sm px-1 font-medium text-sidebar-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <T>Retry</T>
+        </button>
+      </div>
+    );
+  }
+  if (
+    !threads ||
+    ((threads.status === "loading" || threads.status === "reloading") &&
+      threads.threads.length === 0)
+  ) {
+    return (
+      <p
+        id={threadsId}
+        role="status"
+        className="ms-6 flex items-center gap-1.5 px-1.5 py-1 text-xs text-sidebar-muted-foreground"
+      >
+        <Spinner size="xs" role="presentation" aria-label={undefined} aria-hidden="true" />
+        <T>Loading threads…</T>
+      </p>
+    );
+  }
+  if (threads.threads.length === 0) {
+    return (
+      <p id={threadsId} className="ms-6 px-1.5 py-1 text-xs text-sidebar-muted-foreground">
+        <T>No open threads</T>
+      </p>
+    );
+  }
+  const shown = visibleSidebarThreads(threads.threads, showAll, activeThreadId);
+  const more = hasMoreSidebarThreads(threads.threads, showAll, activeThreadId);
+  const showMore = () => {
+    const visibleIds = new Set(shown.map((thread) => thread.id));
+    const firstHidden = threads.threads.find((thread) => !visibleIds.has(thread.id));
+    setFocusThreadId(firstHidden?.id ?? null);
+    setShowAll(true);
+  };
+  return (
+    <ul
+      id={threadsId}
+      aria-label={gt`Threads for ${{ name: agent.name }}`}
+      className="ms-6 flex flex-col gap-0.5 border-s border-sidebar-border/60 ps-2"
+    >
+      {shown.map((thread) => {
+        const active = thread.id === activeThreadId;
+        return (
+          <li key={thread.id}>
+            <SharedTooltipTrigger
+              label={thread.title}
+              render={
+                <button
+                  ref={thread.id === focusThreadId ? firstNewThread : undefined}
+                  type="button"
+                  onClick={() => onOpenThread(thread.id)}
+                  aria-current={active ? "page" : undefined}
+                  aria-label={thread.working ? gt`${{ title: thread.title }}, working` : undefined}
+                  className={cn(
+                    "flex w-full cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                    active
+                      ? "bg-sidebar-row-active font-medium text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
+                      : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+                  )}
+                />
+              }
+            >
+              <span className="min-w-0 flex-1 truncate">{thread.title}</span>
+              {thread.working ? (
+                <Spinner
+                  size="xs"
+                  tone="muted"
+                  role="presentation"
+                  aria-label={undefined}
+                  aria-hidden="true"
+                  className="shrink-0"
+                />
+              ) : null}
+            </SharedTooltipTrigger>
+          </li>
+        );
+      })}
+      {more ? (
+        <li>
+          <button
+            type="button"
+            onClick={showMore}
+            className="flex w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1 text-left text-xs text-sidebar-muted-foreground outline-none transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            <ChevronDownIcon aria-hidden className="size-3 shrink-0" />
+            <T>Show more</T>
+          </button>
+        </li>
+      ) : null}
+    </ul>
+  );
+}
+
+function OpenBotAgentRow({
+  agent,
+  bridge,
+  activeAgent,
+  activeThreadId,
+  threadsSupported,
+  expanded,
+  threads,
+  online,
+  offline,
+  onToggleExpanded,
+  onOpenAgent,
+  onOpenThread,
+}: {
+  readonly agent: OpenBotAgentSummary;
+  readonly bridge: OpenBotSidebarBridge | null;
+  readonly activeAgent: boolean;
+  readonly activeThreadId: string | null;
+  readonly threadsSupported: boolean;
+  readonly expanded: boolean;
+  readonly threads: OpenBotAgentThreads | undefined;
+  readonly online: boolean;
+  readonly offline: boolean;
+  readonly onToggleExpanded: () => void;
+  readonly onOpenAgent: () => void;
+  readonly onOpenThread: (taskId: string) => void;
+}) {
+  const gt = useGT();
+  const threadsId = useId();
+  const working = agent.status === "working";
+  const threadListed = activeThreadListed(threads, activeThreadId);
+  const current = sidebarBotIsCurrent(activeAgent, threadsSupported && expanded, threadListed);
+  const expandProps = threadsSupported
+    ? {
+        expanded,
+        onToggleExpanded,
+        threadsId,
+        expandLabel: expanded
+          ? gt`Collapse threads for ${{ name: agent.name }}`
+          : gt`Expand threads for ${{ name: agent.name }}`,
+      }
+    : {};
+  return (
+    <div className="flex flex-col gap-0.5">
+      <OpenBotSidebarRow
+        icon={<OpenBotAvatar agent={agent} size={38} />}
+        name={agent.name}
+        subtitle={
+          working ? gt`Working…` : stripPreviewMarkdown(agent.preview) || (agent.title ?? "").trim()
+        }
+        updatedAt={agent.updatedAt}
+        unreadCount={agent.unreadCount}
+        active={current}
+        needsAttention={agent.pendingPromptCount > 0 || working}
+        onOpen={onOpenAgent}
+        {...expandProps}
+      />
+      {threadsSupported && expanded ? (
+        <OpenBotAgentThreadsPanel
+          agent={agent}
+          threads={threads}
+          bridge={bridge}
+          activeThreadId={activeThreadId}
+          threadsId={threadsId}
+          online={online}
+          offline={offline}
+          onOpenThread={onOpenThread}
+        />
+      ) : null}
+    </div>
   );
 }
 
@@ -352,9 +655,32 @@ interface OpenBotSidebarSectionProps {
 
 export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const botsInThreads = useBotsInThreads();
-  const gt = useGT();
   const snapshot = useOpenBotSnapshot();
   const bridge = useOpenBotBridge();
+  return (
+    <OpenBotSidebarView
+      hidden={hidden ?? false}
+      snapshot={snapshot}
+      bridge={bridge}
+      botsInThreads={botsInThreads}
+    />
+  );
+}
+
+export interface OpenBotSidebarViewProps {
+  readonly hidden: boolean;
+  readonly snapshot: OpenBotSnapshot;
+  readonly bridge: OpenBotSidebarBridge | null;
+  readonly botsInThreads: OpenBotSidebarBotsInThreads;
+}
+
+export function OpenBotSidebarView({
+  hidden,
+  snapshot,
+  bridge,
+  botsInThreads,
+}: OpenBotSidebarViewProps) {
+  const gt = useGT();
   const navigate = useNavigate();
   const header = useRef<HTMLDivElement>(null);
   const host = snapshot.activeHostId;
@@ -374,6 +700,7 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const [collapsedFolders, setCollapsedFolders] =
     useState<ReadonlySet<string>>(readCollapsedFolders);
+  const [expandedAgents, setExpandedAgents] = useState<ReadonlySet<string>>(readExpandedAgents);
   const [filter, setFilter] = useState<"all" | "unread">("all");
   const [hiddenItems, setHiddenItems] = useLocalStorage(
     HIDDEN_ITEMS_KEY,
@@ -390,6 +717,13 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const isOpenBotRoute = pathname === "/openbot";
   const activeAgentId =
     isOpenBotRoute && search.kind === "agent" && typeof search.id === "string" ? search.id : null;
+  const activeThreadId = resolveActiveThreadId(
+    activeAgentId,
+    isOpenBotRoute && search.kind === "agent" && typeof search.task === "string"
+      ? search.task
+      : null,
+    snapshot.activeChat,
+  );
   const activeChannelId =
     isOpenBotRoute && search.kind === "channel" && typeof search.id === "string" ? search.id : null;
 
@@ -411,6 +745,16 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
       if (next.has(folderId)) next.delete(folderId);
       else next.add(folderId);
       writeCollapsedFolders(next);
+      return next;
+    });
+  };
+
+  const toggleExpanded = (agentId: string) => {
+    setExpandedAgents((current) => {
+      const next = new Set(current);
+      if (next.has(agentId)) next.delete(agentId);
+      else next.add(agentId);
+      writeExpandedAgents(next);
       return next;
     });
   };
@@ -439,6 +783,52 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   ).sort((left, right) => itemTime(right).localeCompare(itemTime(left)));
 
   const folderIds = new Set(snapshot.folders.map((folder) => folder.id));
+  const visibleAgentIdsKey = visibleSidebarAgentIds(
+    allItems.map((item) => ({
+      kind: item.kind,
+      id: item.kind === "agent" ? item.agent.id : item.channel.id,
+      pinned: itemPinned(item),
+      folderId: itemFolderId(item),
+    })),
+    folderIds,
+    collapsedFolders,
+  )
+    .sort()
+    .join(",");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- asks the OpenBot bridge to load threads for expanded bots the sidebar shows
+  useEffect(() => {
+    if (
+      !bridge ||
+      hidden ||
+      collapsed ||
+      layout !== "list" ||
+      snapshot.status !== "ready" ||
+      !snapshot.threadsSupported ||
+      !snapshot.online
+    ) {
+      return;
+    }
+    const visible = new Set(visibleAgentIdsKey ? visibleAgentIdsKey.split(",") : []);
+    for (const agentId of expandedAgents) {
+      if (!visible.has(agentId)) continue;
+      const threads = snapshot.agentThreads[agentId];
+      if (threads && threads.status !== "reloading") continue;
+      void bridge.loadAgentThreads(agentId);
+    }
+  }, [
+    bridge,
+    hidden,
+    collapsed,
+    layout,
+    snapshot.status,
+    snapshot.threadsSupported,
+    snapshot.online,
+    snapshot.agentThreads,
+    expandedAgents,
+    visibleAgentIdsKey,
+  ]);
+
   const pinnedItems = allItems.filter((item) => itemPinned(item));
   const folderGroups = snapshot.folders
     .map((folder) => ({
@@ -471,6 +861,11 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
     goOpenBot({ kind: "agent", id: agentId });
   };
 
+  const openThread = (agentId: string, taskId: string) => {
+    bridge?.openAgent(agentId, taskId);
+    goOpenBot({ kind: "agent", id: agentId, task: taskId });
+  };
+
   const openChannel = (channelId: string) => {
     bridge?.openChannel(channelId);
     goOpenBot({ kind: "channel", id: channelId });
@@ -479,22 +874,22 @@ export function OpenBotSidebarSection({ hidden }: OpenBotSidebarSectionProps) {
   const renderItem = (item: SidebarItem) => {
     if (item.kind === "agent") {
       const { agent } = item;
-      const working = agent.status === "working";
+      const activeAgent = activeAgentId === agent.id;
       return (
-        <OpenBotSidebarRow
+        <OpenBotAgentRow
           key={`agent:${agent.id}`}
-          icon={<OpenBotAvatar agent={agent} size={38} />}
-          name={agent.name}
-          subtitle={
-            working
-              ? gt`Working…`
-              : stripPreviewMarkdown(agent.preview) || (agent.title ?? "").trim()
-          }
-          updatedAt={agent.updatedAt}
-          unreadCount={agent.unreadCount}
-          active={activeAgentId === agent.id}
-          needsAttention={agent.pendingPromptCount > 0 || working}
-          onOpen={() => openAgent(agent.id)}
+          agent={agent}
+          bridge={bridge}
+          activeAgent={activeAgent}
+          activeThreadId={activeAgent ? activeThreadId : null}
+          threadsSupported={snapshot.threadsSupported}
+          expanded={expandedAgents.has(agent.id)}
+          threads={snapshot.agentThreads[agent.id]}
+          online={snapshot.online}
+          offline={snapshot.offline}
+          onToggleExpanded={() => toggleExpanded(agent.id)}
+          onOpenAgent={() => openAgent(agent.id)}
+          onOpenThread={(taskId) => openThread(agent.id, taskId)}
         />
       );
     }
