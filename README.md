@@ -153,6 +153,10 @@ By default, speech recognition and the voice run on your own computer. **Codex l
 
 OpenAI [allows this sign-in](https://learn.chatgpt.com/docs/app-server) in local and open-source apps, but not in commercial or hosted services. Its main docs don't cover the voice part, so it may change. Turn it on at your own discretion, and only with your own account.
 
+## License
+
+The code in this repo is [MIT](LICENSE). OpenBot is not included: `setup.mjs` downloads it, and its own PolyForm Noncommercial license still applies to it and to builds that contain it.
+
 ## Credits
 
 Built on [T3 Code](https://github.com/pingdotgg/t3code) (MIT) and [OpenBot](https://github.com/openbot-hub/openbot) (PolyForm Noncommercial). Works with [refurnish](https://github.com/maria-rcks/refurnish) (MIT). This is a community project, not an official part of either.
