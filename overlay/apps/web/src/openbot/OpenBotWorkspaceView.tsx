@@ -55,6 +55,13 @@ import { OpenBotBrowserPanel } from "./OpenBotBrowserPanel";
 import { OpenBotChatView } from "./OpenBotChatView";
 import { OpenBotDashboard } from "./OpenBotDashboard";
 import { OpenBotFilesPanel } from "./OpenBotFilesPanel";
+import { OpenBotFilePreviewPanel } from "./OpenBotFilePreviewPanel";
+import {
+  OpenBotFilePreviewContext,
+  isLocalOpenBotHost,
+  type OpenBotPreviewFile,
+} from "./openBotFilePreview";
+import { usePrimaryEnvironmentId } from "../state/environments";
 import { OpenBotPins, OpenBotSearch } from "./OpenBotFind";
 import { OpenBotHome } from "./OpenBotHome";
 import { OpenBotMail } from "./OpenBotMail";
@@ -108,6 +115,34 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
   const gt = useGT();
   const bridge = useOpenBotBridge();
   const snapshot = useOpenBotSnapshot();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const canPreviewLocalFiles = primaryEnvironmentId !== null && isLocalOpenBotHost(snapshot);
+  const [previewState, setPreviewState] = useState<{
+    readonly hostId: string | null;
+    readonly file: OpenBotPreviewFile;
+  } | null>(null);
+  const previewRequestRef = useRef(0);
+  const openPreviewFile = (path: string, line?: number) => {
+    previewRequestRef.current += 1;
+    setPreviewState({
+      hostId: snapshot.activeHostId,
+      file: { path, line, requestId: previewRequestRef.current },
+    });
+  };
+  const closePreviewFile = () => {
+    setPreviewState(null);
+  };
+  const activePreviewFile =
+    canPreviewLocalFiles && previewState?.hostId === snapshot.activeHostId
+      ? previewState.file
+      : null;
+  const filePreviewContext = canPreviewLocalFiles
+    ? {
+        activeFile: activePreviewFile,
+        openFile: openPreviewFile,
+        closeFile: closePreviewFile,
+      }
+    : null;
   const hostRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef<{
     setColorScheme: (scheme: "light" | "dark") => void;
@@ -493,12 +528,26 @@ export function OpenBotWorkspaceView({ search }: OpenBotWorkspaceViewProps) {
           tab={tab}
         />
       ) : search.id && conversationOpen ? (
-        <OpenBotChatView
-          bridge={bridge}
-          snapshot={snapshot}
-          mode={mode}
-          messageId={search.message ?? null}
-        />
+        <OpenBotFilePreviewContext value={filePreviewContext}>
+          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              <OpenBotChatView
+                bridge={bridge}
+                snapshot={snapshot}
+                mode={mode}
+                messageId={search.message ?? null}
+              />
+            </div>
+            {activePreviewFile && primaryEnvironmentId ? (
+              <OpenBotFilePreviewPanel
+                environmentId={primaryEnvironmentId}
+                file={activePreviewFile}
+                onOpenFile={openPreviewFile}
+                onClose={closePreviewFile}
+              />
+            ) : null}
+          </div>
+        </OpenBotFilePreviewContext>
       ) : search.id ? (
         <CenteredNotice>
           <span className="flex items-center gap-2">

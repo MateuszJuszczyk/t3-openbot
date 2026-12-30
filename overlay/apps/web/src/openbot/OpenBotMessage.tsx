@@ -28,6 +28,7 @@ import { cn } from "../lib/utils";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../timestampFormat";
 import { OpenBotAvatar } from "./OpenBotAvatar";
+import { useOpenBotFilePreview } from "./openBotFilePreview";
 import { formatTraceDuration } from "./openbotTimeline";
 import { splitThreadLinks } from "./threadMentions";
 import type {
@@ -375,6 +376,7 @@ export function OpenBotAssistantMessage({
 }) {
   const gt = useGT();
   const environmentId = usePrimaryEnvironmentId();
+  const filePreview = useOpenBotFilePreview();
   const streaming = message.status === "streaming";
   return (
     <div
@@ -402,8 +404,12 @@ export function OpenBotAssistantMessage({
           renderInsights
           previewMarkdownFences
           cwd={undefined}
-          // Only for thread links: file paths in the text belong to the agent's own machine.
-          environmentId={environmentId && hasThreadLinks(message.text) ? environmentId : undefined}
+          environmentId={
+            environmentId && (filePreview !== null || hasThreadLinks(message.text))
+              ? environmentId
+              : undefined
+          }
+          onOpenFile={filePreview?.openFile}
           isStreaming={streaming}
           streamingId={message.id}
           headingLevelOffset={2}
