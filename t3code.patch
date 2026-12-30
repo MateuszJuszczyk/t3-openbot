@@ -1,5 +1,5 @@
 diff --git a/.gitignore b/.gitignore
-index 1637f475fb..2d59817745 100644
+index 1637f475..2d598177 100644
 --- a/.gitignore
 +++ b/.gitignore
 @@ -51,3 +51,14 @@ node_modules/
@@ -18,7 +18,7 @@ index 1637f475fb..2d59817745 100644
 +!apps/web/src/openbot/vendor/openbot-embed-host.css
 +
 diff --git a/apps/web/src/AppRoot.tsx b/apps/web/src/AppRoot.tsx
-index 2c3f671ec0..240462d0cc 100644
+index 2c3f671e..240462d0 100644
 --- a/apps/web/src/AppRoot.tsx
 +++ b/apps/web/src/AppRoot.tsx
 @@ -19,6 +19,8 @@ import { QuitHoldOverlay } from "./components/QuitHoldOverlay";
@@ -55,7 +55,16 @@ index f9a500eb62..f2d094da61 100644
  import { configuredHostedAppUrl } from "../hostedPairing";
  import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
  import {
-@@ -479,6 +481,7 @@ function markdownUrlTransform(href: string) {
+@@ -306,6 +308,8 @@ interface ChatMarkdownProps {
+   /** The change request's repository, when it can differ from the checkout at `cwd`. */
+   sourceControlMediaRepository?: string | undefined;
+   headingLevelOffset?: number | undefined;
++  /** Optional handler to open a resolved host file path when no T3 thread panel is bound. */
++  onOpenFile?: ((path: string, line?: number) => void) | undefined;
+ }
+ 
+ export interface ChatMarkdownContextReference {
+@@ -479,6 +483,7 @@ function markdownUrlTransform(href: string) {
    if (parseAssistantCitationHref(href)) return href;
    if (parseComposerContextHref(href)) return href;
    if (parseThreadLinkHref(href)) return href;
@@ -63,7 +72,49 @@ index f9a500eb62..f2d094da61 100644
    if (isWindowsDrivePathHref(href)) return href;
    if (isLocalEditorFileHref(href)) return href;
    if (parseMarkdownSandboxFileLink(href)) return href;
-@@ -1636,6 +1639,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
+@@ -775,6 +780,7 @@ function useChatMarkdownState(
+     onImageExpand,
+     renderContextReference,
+     headingLevelOffset = 0,
++    onOpenFile,
+     sourceControlMedia = false,
+     sourceControlMediaRepository,
+   }: ChatMarkdownProps,
+@@ -1185,7 +1191,10 @@ function useChatMarkdownState(
+     );
+   };
+   const openFileInPanel = (fileLinkMeta: MarkdownFileLinkMeta, panelPath: string) => {
+-    if (!threadRef) return;
++    if (!threadRef) {
++      onOpenFile?.(panelPath, fileLinkMeta.line);
++      return;
++    }
+     const openAt = (path: string) =>
+       useRightPanelStore
+         .getState()
+@@ -1252,9 +1261,12 @@ function useChatMarkdownState(
+       mediaMimeTypeFromExtension(
+         fileLinkMeta.basename.slice(fileLinkMeta.basename.lastIndexOf(".")),
+       ) !== null;
++    const hasCustomOpenInPanel = !threadRef && onOpenFile !== undefined;
+     const panelPath =
+       fileLinkMeta.workspaceRelativePath ??
+-      (!canPreviewMedia && isHostPath(fileLinkMeta.filePath) ? fileLinkMeta.filePath : null);
++      ((!canPreviewMedia || hasCustomOpenInPanel) && isHostPath(fileLinkMeta.filePath)
++        ? fileLinkMeta.filePath
++        : null);
+ 
+     return (
+       <MarkdownFileLink
+@@ -1269,6 +1281,7 @@ function useChatMarkdownState(
+         isAppBundle={isAppBundle}
+         workspaceRelativePath={fileLinkMeta.workspaceRelativePath}
+         panelPath={isAppBundle ? null : panelPath}
++        canOpenInPanel={hasCustomOpenInPanel ? true : undefined}
+         line={fileLinkMeta.line}
+         label={fileLinkLabel(
+           {
+@@ -1636,6 +1649,10 @@ const CHAT_MARKDOWN_COMPONENTS = {
          <span>{label ?? gt`Thread`}</span>
        );
      }
@@ -75,7 +126,7 @@ index f9a500eb62..f2d094da61 100644
      if (contextReference) {
        const label = hastPlainTextDeep(node) || contextReference.contextId;
 diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
-index 17d771e777..494e169f45 100644
+index 17d771e7..494e169f 100644
 --- a/apps/web/src/components/Sidebar.tsx
 +++ b/apps/web/src/components/Sidebar.tsx
 @@ -257,6 +257,7 @@ import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
@@ -95,7 +146,7 @@ index 17d771e777..494e169f45 100644
            {showRecentSearches ? (
              <>
 diff --git a/apps/web/src/components/chat/ComposerCommandMenu.tsx b/apps/web/src/components/chat/ComposerCommandMenu.tsx
-index ce430da4c6..081ba46c80 100644
+index ce430da4..081ba46c 100644
 --- a/apps/web/src/components/chat/ComposerCommandMenu.tsx
 +++ b/apps/web/src/components/chat/ComposerCommandMenu.tsx
 @@ -37,6 +37,8 @@ import {
@@ -118,8 +169,55 @@ index ce430da4c6..081ba46c80 100644
          <ProviderInstanceIcon
            driverKind={props.item.driverKind}
            displayName={props.item.providerDisplayName}
+diff --git a/apps/web/src/components/chat/MarkdownFileLink.tsx b/apps/web/src/components/chat/MarkdownFileLink.tsx
+index 67b6339f..527bb4ca 100644
+--- a/apps/web/src/components/chat/MarkdownFileLink.tsx
++++ b/apps/web/src/components/chat/MarkdownFileLink.tsx
+@@ -42,6 +42,7 @@ interface MarkdownFileLinkProps {
+   isAppBundle?: boolean;
+   workspaceRelativePath: string | null;
+   panelPath: string | null;
++  canOpenInPanel?: boolean | undefined;
+   line?: number | undefined;
+   label: string;
+   /** Whether read aloud says this chip's file, rather than passing over it. */
+@@ -75,6 +76,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
+   isAppBundle = false,
+   workspaceRelativePath,
+   panelPath,
++  canOpenInPanel: canOpenInPanelOverride,
+   line,
+   label,
+   spoken,
+@@ -137,7 +139,7 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
+   };
+ 
+   const handleOpenInFilePreview = () => {
+-    if (threadRef && panelPath) {
++    if ((threadRef || canOpenInPanelOverride === true) && panelPath) {
+       onOpenInPanel(panelPath, line);
+       return;
+     }
+@@ -343,7 +345,8 @@ export const MarkdownFileLink = memo(function MarkdownFileLink({
+ 
+   const canOpenInEditor = onOpen !== undefined;
+   const canOpenInBrowser = onOpenInBrowser !== undefined;
+-  const canOpenInPanel = threadRef !== undefined && Boolean(panelPath);
++  const canOpenInPanel =
++    (threadRef !== undefined || canOpenInPanelOverride === true) && Boolean(panelPath);
+   const hasPrimaryAction = hasMarkdownFilePrimaryAction({
+     canOpenInEditor,
+     canOpenInBrowser,
+@@ -473,6 +476,7 @@ function areMarkdownFileLinkPropsEqual(
+     previous.environmentId === next.environmentId &&
+     previous.workspaceRelativePath === next.workspaceRelativePath &&
+     previous.panelPath === next.panelPath &&
++    previous.canOpenInPanel === next.canOpenInPanel &&
+     previous.line === next.line &&
+     previous.label === next.label &&
+     previous.spoken === next.spoken &&
 diff --git a/apps/web/src/components/chat/ModelMentionChip.tsx b/apps/web/src/components/chat/ModelMentionChip.tsx
-index 75b381b68b..8ed5747a00 100644
+index 75b381b6..8ed5747a 100644
 --- a/apps/web/src/components/chat/ModelMentionChip.tsx
 +++ b/apps/web/src/components/chat/ModelMentionChip.tsx
 @@ -7,6 +7,8 @@ import { Atom } from "effect/reactivity";
@@ -150,7 +248,7 @@ index 75b381b68b..8ed5747a00 100644
    const accent = logoAccent(presentation.driverKind);
    return (
 diff --git a/apps/web/src/components/chat/useComposerMenuItems.ts b/apps/web/src/components/chat/useComposerMenuItems.ts
-index 844ab7e7b0..776e929521 100644
+index 844ab7e7..776e9295 100644
 --- a/apps/web/src/components/chat/useComposerMenuItems.ts
 +++ b/apps/web/src/components/chat/useComposerMenuItems.ts
 @@ -59,6 +59,7 @@ import {
@@ -187,7 +285,7 @@ index 844ab7e7b0..776e929521 100644
      if (composerTrigger.kind === "slash-command") {
        const builtInSlashCommandItems = [
 diff --git a/apps/web/src/vite-env.d.ts b/apps/web/src/vite-env.d.ts
-index 869702f2ea..b91531cb49 100644
+index 869702f2..b91531cb 100644
 --- a/apps/web/src/vite-env.d.ts
 +++ b/apps/web/src/vite-env.d.ts
 @@ -1,7 +1,6 @@
@@ -199,7 +297,7 @@ index 869702f2ea..b91531cb49 100644
    readonly VITE_HTTP_URL: string;
    readonly VITE_WS_URL: string;
 diff --git a/apps/web/vite.config.ts b/apps/web/vite.config.ts
-index 04c47e1b22..088c1526d3 100644
+index 04c47e1b..088c1526 100644
 --- a/apps/web/vite.config.ts
 +++ b/apps/web/vite.config.ts
 @@ -17,6 +17,7 @@ import { cliTestFiles } from "../../scripts/lib/cli-test-files";
@@ -232,7 +330,7 @@ index 09b2c4ad5c..28f595bc63 100644
        ...LOCAL_FILE_LINK_SCHEMES,
      ],
 diff --git a/vite.config.ts b/vite.config.ts
-index 72815aa083..32ce4ee604 100644
+index 72815aa0..32ce4ee6 100644
 --- a/vite.config.ts
 +++ b/vite.config.ts
 @@ -275,6 +275,8 @@ const EFFECT_RULES = {
